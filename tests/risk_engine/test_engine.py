@@ -62,8 +62,8 @@ def test_stale_state_is_rejected() -> None:
 
 def test_symbol_allowlist_is_enforced() -> None:
     decision = evaluate_default(
-        proposal=make_proposal(symbol="SOL/USDT"),
-        instrument=make_instrument("SOL/USDT"),
+        proposal=make_proposal(symbol="DOGE/USDT"),
+        instrument=make_instrument("DOGE/USDT"),
     )
     assert RejectReason.SYMBOL_NOT_ALLOWED in decision.reasons
 
@@ -139,7 +139,7 @@ def test_open_risk_cap_is_enforced() -> None:
 def test_reasons_have_a_stable_order() -> None:
     kill = KillSwitch("manual", NOW_MS, "owner")
     decision = evaluate_default(
-        proposal=make_proposal(symbol="SOL/USDT", created_at_ms=NOW_MS - HOUR_MS),
+        proposal=make_proposal(symbol="DOGE/USDT", created_at_ms=NOW_MS - HOUR_MS),
         instrument=make_instrument("ETH/USDT"),
         snapshot=make_snapshot(kill_switch=kill, as_of_ms=NOW_MS - HOUR_MS),
     )

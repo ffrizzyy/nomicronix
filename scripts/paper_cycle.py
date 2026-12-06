@@ -45,6 +45,18 @@ from nomicronix.market_data.store import SqliteStore
 
 ROOT = Path(__file__).resolve().parents[1]
 
+# The paper basket, fixed before the first trade (see tasks/todo-execution.md).
+# `config/risk.toml` must allow every symbol here; a test guards the drift.
+DEFAULT_SYMBOLS = (
+    "BTC/USDT",
+    "ETH/USDT",
+    "SOL/USDT",
+    "BNB/USDT",
+    "XRP/USDT",
+    "ADA/USDT",
+)
+DEFAULT_RISK_CONFIG = ROOT / "config" / "risk.toml"
+
 
 @dataclass(frozen=True, slots=True)
 class Step:
@@ -78,6 +90,7 @@ class CyclePlan:
     sinks: tuple[str, ...]
     prices: tuple[tuple[str, str], ...] = ()
     api_url: str | None = None
+    risk_config: str | None = None
 
 
 def live_window(now_ms: int, timeframe: Timeframe) -> tuple[str, int]:
@@ -133,6 +146,7 @@ def build_steps(plan: CyclePlan) -> list[Step]:
                     plan.risk_db,
                     "--cash",
                     plan.cash,
+                    *(("--risk-config", plan.risk_config) if plan.risk_config else ()),
                     *(
                         argument
                         for symbol, price in plan.prices
@@ -195,6 +209,7 @@ def build_steps(plan: CyclePlan) -> list[Step]:
                     plan.risk_db,
                     "--cash",
                     plan.cash,
+                    *(("--risk-config", plan.risk_config) if plan.risk_config else ()),
                     *(argument for sink in plan.sinks for argument in ("--sink", sink)),
                     "--jsonl",
                     plan.jsonl,
@@ -292,7 +307,7 @@ def _build_parser() -> argparse.ArgumentParser:
         prog="python scripts/paper_cycle.py",
         description="Run one paper-trading cycle and report readiness.",
     )
-    parser.add_argument("--symbols", default="BTC/USDT,ETH/USDT")
+    parser.add_argument("--symbols", default=",".join(DEFAULT_SYMBOLS))
     parser.add_argument("--exchange", default="binance")
     parser.add_argument("--timeframe", default="1h", choices=[item.value for item in Timeframe])
     parser.add_argument(
@@ -328,6 +343,11 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--market-db", default="data/market.sqlite")
     parser.add_argument("--delivery-db", default="data/delivery.sqlite")
     parser.add_argument("--risk-db", default="data/risk.sqlite")
+    parser.add_argument(
+        "--risk-config",
+        default=str(DEFAULT_RISK_CONFIG),
+        help="risk limits TOML; must allow every symbol in the basket",
+    )
     parser.add_argument("--results-dir", default="results")
     parser.add_argument("--jsonl", default="data/deliveries.jsonl")
     parser.add_argument("--cash", default="1000")
@@ -395,6 +415,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             sinks=tuple(args.sink) if args.sink else ("console", "jsonl"),
             prices=prices,
             api_url=args.api_url,
+            risk_config=args.risk_config,
         )
     except (ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)

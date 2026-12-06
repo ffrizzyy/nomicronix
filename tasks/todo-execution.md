@@ -31,6 +31,14 @@ threshold and every risk limit are unchanged; only the opportunity set widened.
 Do not re-pick symbols later to make the record pass — that turns the gate into
 a curve fit.
 
+**Allowlist defect, found 2026-12-06.** The scheduled task was widened to six
+symbols on 2026-11-27, but `config/risk.toml` and `RiskLimits` still allowed only
+BTC/USDT and ETH/USDT, and the cycle passed no risk config. Five of the first
+eight signals were therefore rejected as `symbol_not_allowed` (one also hit
+`max_total_exposure`). All six are now allowed, the cycle passes `--risk-config`
+explicitly, and a test asserts the default basket is a subset of the shipped
+allowlist. The three trades recorded before the fix stand; nothing was replayed.
+
 **Acceptance criteria:**
 - [ ] `readiness` exits `0` and its JSON is archived (needs 30 closed paper
   trades over 28 days; cannot be fabricated)

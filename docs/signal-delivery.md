@@ -169,8 +169,9 @@ created it.
 # Print every command without running it
 uv run python scripts/paper_cycle.py --dry-run
 
-# One live cycle (defaults: BTC/USDT and ETH/USDT on 1h). It backfills 120 days
-# of warm-up but scans only the candle that just closed.
+# One live cycle (defaults: the six-major paper basket on 1h, with config/risk.toml
+# passed to tick and deliver). It backfills 120 days of warm-up but scans only the
+# candle that just closed.
 uv run python scripts/paper_cycle.py
 
 # Same, where api.binance.com is blocked but the spot mirror is reachable

@@ -158,7 +158,9 @@ class RiskLimits:
     min_reward_risk: Decimal = Decimal("2.0")
     min_notional_usdt: Decimal = Decimal("10")
     max_signal_age_ms: int = 300_000
-    allowed_symbols: frozenset[str] = frozenset({"BTC/USDT", "ETH/USDT"})
+    allowed_symbols: frozenset[str] = frozenset(
+        {"BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "XRP/USDT", "ADA/USDT"}
+    )
 
     def __post_init__(self) -> None:
         for name in (

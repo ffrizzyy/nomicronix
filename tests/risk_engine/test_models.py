@@ -17,7 +17,9 @@ def test_defaults_are_conservative() -> None:
     assert limits.max_daily_loss_pct == Decimal("0.03")
     assert limits.max_drawdown_pct == Decimal("0.10")
     assert limits.max_concurrent_positions == 2
-    assert limits.allowed_symbols == frozenset({"BTC/USDT", "ETH/USDT"})
+    assert limits.allowed_symbols == frozenset(
+        {"BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "XRP/USDT", "ADA/USDT"}
+    )
 
 
 @pytest.mark.parametrize("name", ["risk_per_trade_pct", "max_daily_loss_pct", "max_drawdown_pct"])

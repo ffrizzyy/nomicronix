@@ -13,4 +13,4 @@ max_open_risk_pct = "0.02"
 min_reward_risk = "2.0"
 min_notional_usdt = "10"
 max_signal_age_ms = 300000
-allowed_symbols = ["BTC/USDT", "ETH/USDT"]
+allowed_symbols = ["BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "XRP/USDT", "ADA/USDT"]

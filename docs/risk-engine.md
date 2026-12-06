@@ -207,7 +207,7 @@ At 1,000 USDT equity, a 100 entry with a 95 stop gives:
 | Minimum reward/risk | 2.0 |
 | Minimum notional | 10 USDT (or the instrument's higher minimum) |
 | Max signal age | 5 minutes |
-| Allowed symbols | `BTC/USDT`, `ETH/USDT` |
+| Allowed symbols | `BTC/USDT`, `ETH/USDT`, `SOL/USDT`, `BNB/USDT`, `XRP/USDT`, `ADA/USDT` |
 | Starting paper capital | 1,000 USDT |
 
 Aggregate open risk (2%) is intentionally tighter than the daily loss limit (3%),

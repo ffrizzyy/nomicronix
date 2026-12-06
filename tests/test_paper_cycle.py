@@ -34,6 +34,7 @@ def plan(**overrides: object) -> object:
         "cash": "1000",
         "sinks": ("console", "jsonl"),
         "prices": (("BTC/USDT", "100"),),
+        "risk_config": "config/risk.toml",
     }
     values.update(overrides)
     return paper_cycle.CyclePlan(**values)
@@ -89,6 +90,38 @@ def test_scan_and_deliver_carry_the_shared_databases() -> None:
     assert deliver.args.count("--sink") == 2
     assert "data/delivery.sqlite" in deliver.args
     assert "data/risk.sqlite" in deliver.args
+
+
+def test_tick_and_deliver_carry_the_risk_config() -> None:
+    steps = paper_cycle.build_steps(plan(risk_config="config/risk.toml"))
+    tick = next(step for step in steps if step.name == "tick")
+    deliver = next(step for step in steps if step.name == "deliver BTC/USDT")
+
+    for step in (tick, deliver):
+        index = step.args.index("--risk-config")
+        assert step.args[index + 1] == "config/risk.toml"
+
+
+def test_deliver_omits_the_risk_config_when_unset() -> None:
+    steps = paper_cycle.build_steps(plan(risk_config=None))
+    deliver = next(step for step in steps if step.name == "deliver BTC/USDT")
+
+    assert "--risk-config" not in deliver.args
+
+
+def test_the_shipped_risk_config_allows_every_default_symbol() -> None:
+    from nomicronix.risk_engine.config import load_limits
+
+    limits = load_limits(ROOT / "config" / "risk.toml")
+
+    assert set(paper_cycle.DEFAULT_SYMBOLS) <= limits.allowed_symbols
+
+
+def test_the_cycle_defaults_to_the_whole_basket_and_the_repo_risk_config() -> None:
+    args = paper_cycle._build_parser().parse_args([])
+
+    assert tuple(args.symbols.split(",")) == paper_cycle.DEFAULT_SYMBOLS
+    assert Path(args.risk_config) == ROOT / "config" / "risk.toml"
 
 
 def test_execute_stops_on_a_failed_step() -> None:
