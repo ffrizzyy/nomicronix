@@ -1,5 +1,10 @@
 # Nomicronix
 
+[![CI](https://github.com/ffrizzyy/nomicronix/actions/workflows/ci.yml/badge.svg)](https://github.com/ffrizzyy/nomicronix/actions/workflows/ci.yml)
+[![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](pyproject.toml)
+![spot only](https://img.shields.io/badge/market-spot%20%C2%B7%20long%20only-informational)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](./LICENSE)
+
 Personal AI crypto trading agent, built in strict, auditable modules. It starts as
 a signal generator, grows into autonomous execution on a centralized exchange, and
 never bypasses its risk layer.
@@ -7,6 +12,17 @@ never bypasses its risk layer.
 **The core rule: the AI proposes, `risk-engine` decides.** Every signal and every
 future order must pass through a deterministic risk check. There is no
 "confidence high enough to skip the limits" path.
+
+```mermaid
+flowchart LR
+  MD["market-data<br/>ccxt OHLCV, gap-checked"] --> SE["strategy-engine<br/>causal signal candidates"]
+  SE --> RE{"risk-engine<br/>deterministic gate"}
+  RE -->|approved| SD["signal-delivery<br/>alerts + paper-trade ledger"]
+  RE -->|rejected| X["dropped — fail closed"]
+  SD --> EX["execution<br/>shadow → human-approved spot orders"]
+  MD --> BT["backtesting<br/>fees · slippage · walk-forward"]
+  BT -.->|validate| SE
+```
 
 This repository currently contains the six foundation modules:
 
