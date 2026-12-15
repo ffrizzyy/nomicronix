@@ -235,8 +235,9 @@ paper-record gate.
 - [x] Warnings (unreported permissions, missing server time) do not block;
       failures exit `2`
 - [x] The readiness report uses the same `--cash` as `submit`
-- [x] Risk status is read read-only: kill switch, stale mark and loss limits
-      block READY; a missing risk database fails closed without being created
+- [x] Risk status and readiness are read read-only: kill switch, stale mark and
+      loss limits block READY; a missing risk or delivery database fails closed
+      without being created or migrated
 - [x] JSON output is deterministic and includes the readiness payload
 - [x] Offline execution coverage stays above 90%
 

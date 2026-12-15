@@ -121,14 +121,16 @@ These are the reason the module exists. Each is enforced, not documented away.
     `approved`, passes `--live` and types `PLACE ORDER`. All are required.
 11. **Readiness is enforced.** A live submit also requires a passing readiness
     report from the paper ledger. `require_readiness` defaults to `true`; a
-    missing checker fails closed. An already submitted order can still be
-    resumed and polled if readiness later drops.
+    missing checker, or a missing, uninitialized or unreadable delivery ledger,
+    fails closed without creating or migrating the ledger. An already submitted
+    order can still be resumed and polled if readiness later drops.
 12. **Preflight is read-only and fail-closed.** It reports switches, credentials,
     spot mode, permissions, IP restriction, clock skew, readiness and risk status
-    in one run. Risk status is read through a read-only database connection and
-    requires `trading_allowed` (kill switch clear, fresh mark, loss limits
-    satisfied). A missing or uninitialized risk database, or a stale mark,
-    blocks READY and is never created or written by preflight.
+    in one run. Risk status and readiness are read through read-only database
+    connections and require `trading_allowed` (kill switch clear, fresh mark,
+    loss limits satisfied) and a complete paper ledger. A missing or
+    uninitialized risk or delivery database, or a stale mark, blocks READY and
+    is never created or written by preflight.
 
 ## Order flow
 
@@ -188,7 +190,11 @@ These are the reason the module exists. Each is enforced, not documented away.
   engaged for the same reason. Unknown exchange orders are canceled too and
   journaled under a synthetic `nx-unknown-{client_id}` intent. The reported
   skipped signal ids also carry a `skipped_reasons` map. An incomplete flatten
-  (timeout, skip or partial sell) exits `3`.
+  (timeout, skip or partial sell) exits `3`. Each sell attempt has a unique
+  client order id (`flatten:{signal_id}:{attempt}`) and journals a `flattened`
+  `sell` event before the exchange call; close fills are keyed by exchange
+  order id so retrying after a partial fill records a separate close. An
+  exchange order whose side is not `sell` is rejected as `wrong_order`.
 - Order quantities are passed to the exchange client as exact decimal strings,
   never through binary `float`, so the approved or flatten-quantized `Decimal`
   reaches the exchange request unchanged.
@@ -255,6 +261,10 @@ class ExchangeAdapter(Protocol):
 - `RiskStateStore(..., readonly=True)` opens an existing risk database with
   SQLite `mode=ro` and no schema or migration writes; `preflight` uses it to read
   `RiskService.status()` without mutating the risk book.
+- `DeliveryStore(..., readonly=True)` likewise opens an existing delivery ledger
+  with SQLite `mode=ro` and no schema, directory or WAL writes; `submit`'s
+  readiness gate and `preflight` use it, failing closed if the ledger is missing
+  or uninitialized.
 - `credentials_from_env` reads only `NOMICRONIX_BINANCE_API_KEY` and
   `NOMICRONIX_BINANCE_API_SECRET`; `masked_key` prints the last four characters.
 - `enableRateLimit = True`; retries are bounded and never retry a submit unless
@@ -350,8 +360,6 @@ quantity_step = "0.00001"
 min_quantity = "0.00001"
 min_notional = "10"
 
-[risk]
-require_kill_switch_clear = true
 ```
 
 Unknown keys, a non-spot `market_type`, `stage = "autonomous"` in this spec
@@ -389,7 +397,7 @@ open positions through the read-only `RiskService.positions()` and
 
 1. Fetch open orders and balances from the exchange.
 2. Match every local `submitted` intent with an exchange order by exchange id or
-   client id. Validate client id, symbol, quantity and exchange id before
+   client id. Validate client id, symbol, side, quantity and exchange id before
    applying a snapshot. Set the exchange order id when attaching by client id.
 3. Apply matched snapshots through `FillReporter`: partial fills are reported
    once by increment, and a terminal snapshot drives `filled`, `canceled`,

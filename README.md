@@ -296,8 +296,9 @@ uv run python -m nomicronix.execution flatten --confirm "FLATTEN NOW"
 
 `preflight` is a read-only report: live switches, credentials, spot-only, key
 permissions and IP restriction, clock skew, risk status (kill switch, fresh
-mark, loss limits) and the paper-record gate in one run. Exit `0` means
-everything blocking passed; `2` lists the blockers.
+mark, loss limits) and the paper-record gate in one run. The risk and delivery
+databases are opened read-only and never created or migrated by preflight. Exit
+`0` means everything blocking passed; `2` lists the blockers.
 
 The committed [`config/execution.toml`](config/execution.toml) is safe by
 default: `dry_run = true`, stage `shadow`, and `allow_live = false`. Every submit
@@ -307,7 +308,9 @@ reconciliation is unclean. Flatten caps each sell at the real exchange balance,
 caps and rounds it down to the exchange step/max, and reports paper-only
 positions, dust, missing ticker prices or below-minimum-notional sells (checked
 at the live ticker bid) as skipped with journaled reasons instead of inventing a
-sell.
+sell. Each flatten sell attempt uses a unique client order id and fill key, so
+re-running flatten after a partial fill closes the rest without colliding with
+the earlier fill.
 See [`docs/execution.md`](docs/execution.md) for the live switches, the readiness
 gate, the trade-only key checks and the panic path.
 

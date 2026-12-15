@@ -319,7 +319,10 @@ open paper trades.
 
 ## Persistence
 
-One SQLite database at `data/delivery.sqlite` (WAL and a 30-second busy timeout):
+One SQLite database at `data/delivery.sqlite` (WAL and a 30-second busy timeout;
+`DeliveryStore(..., readonly=True)` opens an existing initialized ledger with
+SQLite `mode=ro` and no schema or directory writes for `execution` readiness
+checks):
 
 - `deliveries`: signal id (primary key), status, payload JSON, recorded time and
   error. One row per consumed signal, including rejected ones.

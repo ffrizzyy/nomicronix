@@ -24,10 +24,11 @@ keeps `dry_run = true`, so a fresh checkout cannot place an order.
 `signal-delivery readiness` is the promotion gate. It exits `0` only after at
 least 30 closed paper trades over 28 days with positive expectancy after assumed
 costs. `execution submit` enforces the same criteria in-process by reading the
-delivery ledger (`--delivery-db`, default `data/delivery.sqlite`) before it
-touches the exchange; a failing report refuses the order with exit `2`. The gate
-is on by default (`require_readiness = true`) and is skipped only when the owner
-deliberately sets `require_readiness = false`.
+delivery ledger read-only (`--delivery-db`, default `data/delivery.sqlite`)
+before it touches the exchange; a failing report refuses the order with exit
+`2`, and a missing, uninitialized or unreadable ledger fails closed without
+creating or migrating it. The gate is on by default (`require_readiness = true`)
+and is skipped only when the owner deliberately sets `require_readiness = false`.
 
 ## Safety gates
 
@@ -65,6 +66,13 @@ that position so other positions can still close. `flatten` reports a
 `skipped_reasons` map alongside the skipped signal ids. An incomplete flatten
 exits `3`.
 
+Each sell attempt gets its own client order id (`flatten:{signal_id}:{attempt}`)
+and is journaled as a `flattened` `sell` event before the exchange call. Close
+fills use the exchange order id in their durable fill key, so retrying `flatten`
+after a partial fill records a second, distinct close instead of colliding with
+the first. An exchange order whose side is not `sell` is rejected as
+`wrong_order` and never reported as a close.
+
 ## Preflight
 
 `preflight` answers "could this host place an order right now?" without touching
@@ -80,10 +88,12 @@ credentials in the environment (masked), spot-only, key permissions and IP
 restriction when the exchange reports them, clock skew, risk status and the
 readiness report. The risk check reads the risk database read-only and requires
 `trading_allowed`: kill switch clear, a fresh risk mark, and daily loss and
-drawdown inside limits. A missing, uninitialized or unreadable risk database is
-a blocking check and is never created by preflight. Exit `0` means every
-blocking check passed, `2` means at least one did not, and `1` means the config
-or input is invalid.
+drawdown inside limits. The readiness check also reads the delivery ledger
+read-only; a missing, uninitialized or unreadable ledger is a blocking check and
+is never created or migrated. A missing, uninitialized or unreadable risk
+database is likewise a blocking check and is never created by preflight. Exit
+`0` means every blocking check passed, `2` means at least one did not, and `1`
+means the config or input is invalid.
 
 A `[WARN]` check does not block: an exchange that does not expose permissions
 or an IP-restriction flag cannot be verified in code, and server time may be
@@ -223,8 +233,6 @@ quantity_step = "0.00001"
 min_quantity = "0.00001"
 min_notional = "10"
 
-[risk]
-require_kill_switch_clear = true
 ```
 
 The loader rejects unknown keys or tables, a non-spot `market_type`,
@@ -283,7 +291,8 @@ entry price. Fees are reported as the change in cumulative fee.
 Fill keys are durable in the risk database (`fill_keys`), so a crash between the
 risk commit and the execution journal commit can be replayed safely: the second
 report finds the key and returns the already-committed state instead of opening
-the position twice. `flatten` uses the same mechanism for its close fills.
+the position twice. `flatten` uses the same mechanism for its close fills, keyed
+by the exchange order id so sequential partial flatten attempts stay distinct.
 
 ## Reconciliation
 
@@ -296,13 +305,13 @@ the position twice. `flatten` uses the same mechanism for its close fills.
    through `FillReporter`: partial fills are reported once by increment, and a
    terminal snapshot drives `filled`, `canceled`, `rejected` or `failed` and
    expires any canceled remainder. The order must agree with the intent on
-   client id, symbol, quantity and exchange id; otherwise it is not applied.
+   client id, symbol, side, quantity and exchange id; otherwise it is not applied.
 3. Report:
    - `missing_orders`: a local submitted intent with no visible exchange order
      (including an unconfirmed intent that is not in the open-order list);
    - `unknown_orders`: an open exchange order with no local submitted intent;
-   - `mismatched_orders`: an exchange order whose identity or quantity disagrees
-     with the local intent, or a snapshot the risk book refuses;
+   - `mismatched_orders`: an exchange order whose identity, side or quantity
+     disagrees with the local intent, or a snapshot the risk book refuses;
    - `unknown_positions`: a non-quote balance with no risk position, or a risk
      position whose size differs in either direction from the exchange balance.
 4. Return clean only when all four sets are empty.
@@ -355,7 +364,8 @@ The opt-in contract test reads a public ticker and cannot place an order.
   Binance's account restrictions endpoint. An explicit `ipRestrict = false`
   blocks preflight and startup; an exchange that omits the flag is a warning and
   stays a manual dashboard check. If the permission probe fails, the key is
-  unverified and preflight blocks. It also reports the read-only risk status, so
-  an engaged kill switch, stale mark or loss-limit breach blocks READY.
+  unverified and preflight blocks. It also reports the read-only risk and
+  readiness status, so an engaged kill switch, stale mark, loss-limit breach or
+  missing delivery ledger blocks READY.
 - Stage 3 autonomy is out of scope.
 - Live trading is never risk-free. Nothing here is a profit guarantee.
