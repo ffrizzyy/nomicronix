@@ -120,6 +120,32 @@ def test_slippage_exactly_at_the_ceiling_is_allowed() -> None:
         harness.close()
 
 
+def test_a_market_below_the_stop_is_rejected() -> None:
+    harness = build()
+    try:
+        harness.adapter.set_ticker("BTC/USDT", bid="93.9", ask="94", at_ms=NOW_MS)
+        intent = harness.service.shadow(make_candidate())
+
+        assert intent.state is IntentState.REJECTED
+        payload = harness.store.events_for(intent.intent_id)[0].payload
+        assert "stop_violated" in payload["reasons"]  # type: ignore[operator]
+    finally:
+        harness.close()
+
+
+def test_a_market_at_or_above_the_target_is_rejected() -> None:
+    harness = build()
+    try:
+        harness.adapter.set_ticker("BTC/USDT", bid="115.4", ask="115.5", at_ms=NOW_MS)
+        intent = harness.service.shadow(make_candidate())
+
+        assert intent.state is IntentState.REJECTED
+        payload = harness.store.events_for(intent.intent_id)[0].payload
+        assert "target_reached" in payload["reasons"]  # type: ignore[operator]
+    finally:
+        harness.close()
+
+
 def test_shadow_is_idempotent_for_the_same_signal() -> None:
     harness = build()
     try:

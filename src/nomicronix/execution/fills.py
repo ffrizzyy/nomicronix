@@ -149,9 +149,13 @@ class FillReporter:
                 "remaining_quantity": str(remainder),
             }
             if remainder > 0:
-                # No later fill may use the canceled remainder.
-                self._risk.expire_approval(intent.signal_id, now_ms=now_ms)
-                payload["expired_quantity"] = str(remainder)
+                # No later fill may use the canceled remainder. The approval may
+                # already be expired if a previous replay crashed after expiry
+                # but before this terminal update.
+                approval = self._risk.approval(intent.signal_id)
+                if approval is None or approval.consumed_at_ms is None:
+                    self._risk.expire_approval(intent.signal_id, now_ms=now_ms)
+                    payload["expired_quantity"] = str(remainder)
             event = _event(intent, event_type, now_ms, payload)
             self._store.update_intent(
                 intent.intent_id,

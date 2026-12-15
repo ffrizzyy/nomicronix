@@ -248,6 +248,14 @@ class RiskStateStore:
         now_ms: int,
     ) -> None:
         with self.transaction() as conn:
+            if decision.approved:
+                existing = conn.execute(
+                    "SELECT 1 FROM approvals WHERE signal_id = ?", (decision.signal_id,)
+                ).fetchone()
+                if existing is not None:
+                    raise ApprovalError(
+                        f"signal {decision.signal_id} already has an approval; use a new signal_id"
+                    )
             self._save_state(conn, state, now_ms)
             conn.execute(
                 """

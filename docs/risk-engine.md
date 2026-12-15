@@ -243,6 +243,8 @@ an empty allowlist and malformed TOML.
 - Corrupt or inconsistent state: surfaces as `StoreError`; the check fails, it does
   not silently approve.
 - Rejected check: journaled, but no approval row is created.
+- Re-checking an already-approved `signal_id`: `ApprovalError`; no second
+  approval or state change. Use a new signal id for a new trade.
 - Duplicate fill or unknown approval: `ApprovalError`.
 - Overfill or a fill for the wrong symbol: `ApprovalError`, no state change.
 - Expiring an unknown or already-consumed approval: `ApprovalError`.

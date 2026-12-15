@@ -41,10 +41,13 @@ def guard_reasons(
         reasons.append("expired")
     if now_ms - signal.created_at_ms > config.max_intent_age_ms:
         reasons.append("stale_intent")
-    if ticker is not None and slippage_bps(signal.entry_price, ticker.ask) > Decimal(
-        config.max_slippage_bps
-    ):
-        reasons.append("slippage")
+    if ticker is not None:
+        if ticker.ask <= signal.stop_price:
+            reasons.append("stop_violated")
+        elif ticker.ask >= signal.target_price:
+            reasons.append("target_reached")
+        if slippage_bps(signal.entry_price, ticker.ask) > Decimal(config.max_slippage_bps):
+            reasons.append("slippage")
     return tuple(reasons)
 
 

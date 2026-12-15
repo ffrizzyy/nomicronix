@@ -155,6 +155,34 @@ def test_slippage_beyond_the_ceiling_rejects_the_intent() -> None:
         harness.close()
 
 
+def test_a_market_below_the_stop_is_rejected_before_any_order() -> None:
+    harness, _, intent = approved_harness()
+    try:
+        harness.adapter.set_ticker("BTC/USDT", bid="93.9", ask="94", last="94", at_ms=NOW_MS)
+        with pytest.raises(RiskRejected) as caught:
+            harness.service.submit(intent.intent_id, PHRASE, live=True)
+        assert caught.value.code == "stop_violated"
+        assert harness.adapter.create_calls == []
+        stored = harness.store.get_intent(intent.intent_id)
+        assert stored is not None and stored.state is IntentState.REJECTED
+    finally:
+        harness.close()
+
+
+def test_a_market_at_or_above_the_target_is_rejected_before_any_order() -> None:
+    harness, _, intent = approved_harness()
+    try:
+        harness.adapter.set_ticker("BTC/USDT", bid="115.4", ask="115.5", last="115.5", at_ms=NOW_MS)
+        with pytest.raises(RiskRejected) as caught:
+            harness.service.submit(intent.intent_id, PHRASE, live=True)
+        assert caught.value.code == "target_reached"
+        assert harness.adapter.create_calls == []
+        stored = harness.store.get_intent(intent.intent_id)
+        assert stored is not None and stored.state is IntentState.REJECTED
+    finally:
+        harness.close()
+
+
 def test_an_expired_intent_is_rejected_before_any_exchange_call() -> None:
     harness = build(config=live_config(), now_ms=NOW_MS + 300_000)
     try:

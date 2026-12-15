@@ -28,6 +28,7 @@ from nomicronix.risk_engine.config import ConfigError as RiskConfigError
 from nomicronix.risk_engine.config import load_limits
 from nomicronix.risk_engine.service import RiskService
 from nomicronix.risk_engine.store import RiskStateStore
+from nomicronix.risk_engine.store import StoreError as RiskStoreError
 from nomicronix.signal_delivery.readiness import (
     PromotionCriteria,
     ReadinessReport,
@@ -347,6 +348,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return exc.exit_code
     except (
         RiskConfigError,
+        RiskStoreError,
         ValueError,
         OSError,
         sqlite3.Error,

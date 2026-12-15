@@ -55,6 +55,23 @@ def test_check_persists_decision_and_approval(tmp_path) -> None:
         store.close()
 
 
+def test_reapproving_the_same_signal_id_is_a_clean_error(tmp_path) -> None:
+    store, service = make_service(str(tmp_path / "risk.sqlite"))
+    try:
+        assert service.check(make_proposal(), make_instrument()).approved
+
+        with pytest.raises(ApprovalError, match="already has an approval"):
+            service.check(make_proposal(), make_instrument())
+
+        assert store.decision_count() == 1
+        approval = store.load_approval("sig-1")
+        assert approval is not None
+        assert approval.filled_quantity == Decimal("0")
+        assert approval.consumed_at_ms is None
+    finally:
+        store.close()
+
+
 def test_rejected_check_is_journaled_without_an_approval(tmp_path) -> None:
     store, service = make_service(str(tmp_path / "risk.sqlite"))
     try:

@@ -190,6 +190,10 @@ class Submitter:
 
         adapter = self._adapter
         ticker = adapter.fetch_ticker(intent.symbol)
+        if ticker.ask <= intent.stop_price:
+            self._reject(intent, now, "stop_violated")
+        if ticker.ask >= intent.target_price:
+            self._reject(intent, now, "target_reached")
         if slippage_bps(intent.entry_price, ticker.ask) > Decimal(self._config.max_slippage_bps):
             self._reject(intent, now, "slippage")
 

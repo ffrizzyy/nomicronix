@@ -176,6 +176,45 @@ def test_a_canceled_order_with_no_fill_expires_the_approval() -> None:
         harness.close()
 
 
+def test_a_crash_after_expiring_the_remainder_replays_to_canceled() -> None:
+    harness, signal, intent = awaiting()
+    try:
+        order = make_order(
+            client_order_id=intent.intent_id,
+            status=OrderStatus.CANCELED,
+            filled_quantity="0.4",
+            average_price="100",
+            fee="0.04",
+            raw_status="CANCELED",
+        )
+        reporter = FillReporter(harness.risk, harness.store)
+        original = harness.store.update_intent
+        calls = 0
+
+        def fail_terminal_update(*args: object, **kwargs: object) -> None:
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise RuntimeError("simulated crash after expire_approval")
+            original(*args, **kwargs)  # type: ignore[arg-type]
+
+        harness.store.update_intent = fail_terminal_update  # type: ignore[method-assign]
+        with pytest.raises(RuntimeError, match="simulated crash"):
+            reporter.apply(intent, order, now_ms=NOW_MS)
+        harness.store.update_intent = original  # type: ignore[method-assign]
+
+        approval = harness.risk_store.load_approval(signal.signal_id)
+        assert approval is not None and approval.consumed_at_ms is not None
+        stored = harness.store.get_intent(intent.intent_id)
+        assert stored is not None and stored.state is IntentState.SUBMITTED
+
+        replayed = reporter.apply(intent, order, now_ms=NOW_MS)
+        assert replayed.state is IntentState.CANCELED
+        assert len(harness.risk.positions()) == 1
+    finally:
+        harness.close()
+
+
 def test_an_exchange_rejection_never_consumes_the_approval() -> None:
     harness, signal, intent = awaiting()
     try:

@@ -41,8 +41,8 @@ Every `submit` must pass all of these before the exchange is touched:
 6. No open position already exists for the symbol.
 7. The signal-delivery readiness report is `ready` (unless
    `require_readiness = false`). A missing checker fails closed.
-8. The current best ask has not moved beyond `max_slippage_bps` from the signal
-   entry.
+8. The current best ask is strictly above the stop, below the target, and has
+   not moved beyond `max_slippage_bps` from the signal entry.
 9. `RiskService.status().trading_allowed` is true (kill switch clear, fresh mark,
    daily loss and drawdown inside limits).
 10. `reconcile` is clean: no unknown orders, missing orders or unexplained
@@ -219,12 +219,14 @@ private config.
 
 1. `shadow` loads each signal and re-runs `RiskService.check` at the candle
    close. A rejected check is journaled and never becomes an order.
-2. For an approval it fetches the public ticker, applies the expiry, staleness
-   and slippage guards, and writes the intent with the exact approved quantity.
-3. `submit` first checks readiness, then re-fetches the ticker, re-marks risk,
-   reconciles, and sends a **spot market** order whose client order id is a
-   deterministic `nx-` plus a truncated SHA-256 digest of the signal id (at most
-   36 characters, the Binance limit).
+2. For an approval it fetches the public ticker, applies the expiry, staleness,
+   stop/target and slippage guards, and writes the intent with the exact
+   approved quantity.
+3. `submit` first checks readiness, then re-fetches the ticker, re-checks the
+   stop/target and slippage guards, re-marks risk, reconciles, and sends a
+   **spot market** order whose client order id is a deterministic `nx-` plus a
+   truncated SHA-256 digest of the signal id (at most 36 characters, the Binance
+   limit).
 4. It polls until terminal or `order_timeout_ms`. A timeout leaves the intent
    `submitted`; `reconcile` then matches it by client id, attaches the exchange
    order id when it can, and otherwise reports it as missing for the owner to
@@ -233,7 +235,9 @@ private config.
    one increment per exchange update. Each increment carries a deterministic
    fill key, so replaying the same exchange update after a crash is a no-op. A
    full fill consumes the approval; a canceled remainder calls
-   `RiskService.expire_approval`.
+   `RiskService.expire_approval`. A crash after expiry but before the terminal
+   intent write replays safely: an already-consumed approval is not expired a
+   second time.
 
 ## Partial fills
 

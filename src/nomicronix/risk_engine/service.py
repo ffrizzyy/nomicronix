@@ -81,6 +81,10 @@ class RiskService:
         state = self._load(self._now(now_ms))
         return tuple(state.positions[symbol] for symbol in sorted(state.positions))
 
+    def approval(self, signal_id: str) -> Approval | None:
+        """Read-only approval lookup for replay-safe callers."""
+        return self._store.load_approval(signal_id)
+
     def has_open_position(self, symbol: str, now_ms: int | None = None) -> bool:
         return any(position.symbol == symbol for position in self.positions(now_ms))
 
