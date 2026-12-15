@@ -88,19 +88,25 @@ For each signal in file order:
 1. If a delivery row exists for `signal_id`:
    - `delivered` or `rejected`: skip and report as such.
    - `pending` or `failed`: resend the stored payload; do not re-check risk.
-2. Mark the risk account at the signal's candle close, using the signal entry
-   price for its symbol. This keeps replay state fresh without a wall clock.
-3. Build a `TradeProposal` and call `RiskService.check` with
-   `now_ms = signal.created_at_ms`.
+2. If an approval for `signal_id` already exists, recover from the stored
+   decision instead of marking and checking again; otherwise mark the risk
+   account at the signal's candle close with the signal entry price and build a
+   `TradeProposal`.
+3. Call `RiskService.check` with `now_ms = signal.created_at_ms`.
 4. If rejected: store a `rejected` outbox row and do not send a trade alert.
 5. If approved: call `RiskService.record_fill` with one full OPEN fill at the
-   entry price, fee zero. Persist the `pending` outbox row and the paper trade.
+   entry price, fee zero and deterministic key `delivery-open:<signal_id>`.
+   Persist the paper trade and the `pending` outbox row.
 6. Send the notification to every configured sink. Mark the row `delivered`; on
    a sink error mark it `failed` and raise `DeliveryError`.
 
 The outbox makes local delivery idempotent. A crash between the risk fill and
-the outbox insert is the one at-most-once window; it is documented and does not
-create a second position.
+the paper trade or outbox insert is auto-recovered on replay: the stored
+decision and approval must match the signal, the idempotent fill must produce a
+full risk position, and any existing paper trade must match; the missing trade
+or outbox row is recreated and sent. Inconsistent stored state fails closed with
+a store error. Open and exit fills use deterministic keys, so a `tick` crash
+after the risk close and before the trade close also replays safely.
 
 ## Paper tracking
 
@@ -112,7 +118,9 @@ price:
 - otherwise leave it open and mark the risk account.
 
 Stops are checked before targets. This is conservative and deterministic. The
-close is a full `RiskService.record_fill` CLOSE with zero fee. v1 ignores
+close is a full `RiskService.record_fill` CLOSE with zero fee and deterministic
+key `delivery-exit:<signal_id>`, so a crash between the risk close and the
+paper-trade close replays safely. v1 ignores
 partial fills and slippage; those belong to `execution`.
 
 ## Sinks

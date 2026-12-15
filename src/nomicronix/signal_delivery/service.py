@@ -8,6 +8,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from nomicronix.risk_engine.models import (
+    Approval,
     Fill,
     FillAction,
     RiskDecision,
@@ -25,6 +26,7 @@ from nomicronix.signal_delivery.models import (
     InstrumentRules,
     Notification,
     PaperTrade,
+    StoreError,
     TickResult,
 )
 from nomicronix.signal_delivery.render import (
@@ -134,23 +136,33 @@ class DeliveryService:
             return self._send(existing, DeliveryAction.RETRIED)
 
         now = signal.created_at_ms if now_ms is None else now_ms
-        self._risk.mark({signal.symbol: signal.entry_price}, now_ms=now)
-        proposal = TradeProposal(
-            signal_id=signal.signal_id,
-            strategy_id=signal.strategy_id,
-            symbol=signal.symbol,
-            side=Side.BUY,
-            entry_price=signal.entry_price,
-            stop_price=signal.stop_price,
-            target_price=signal.target_price,
-            confidence=signal.confidence,
-            created_at_ms=signal.created_at_ms,
-        )
-        decision = self._risk.check(
-            proposal,
-            self._instrument_rules.for_symbol(signal.symbol),
-            now_ms=now,
-        )
+        approval = self._risk.approval(signal.signal_id)
+        if approval is None:
+            self._risk.mark({signal.symbol: signal.entry_price}, now_ms=now)
+            proposal = TradeProposal(
+                signal_id=signal.signal_id,
+                strategy_id=signal.strategy_id,
+                symbol=signal.symbol,
+                side=Side.BUY,
+                entry_price=signal.entry_price,
+                stop_price=signal.stop_price,
+                target_price=signal.target_price,
+                confidence=signal.confidence,
+                created_at_ms=signal.created_at_ms,
+            )
+            decision = self._risk.check(
+                proposal,
+                self._instrument_rules.for_symbol(signal.symbol),
+                now_ms=now,
+            )
+        else:
+            stored = self._risk.decision(signal.signal_id)
+            if stored is None:
+                raise StoreError(
+                    f"signal {signal.signal_id} has an approval but no stored risk decision"
+                )
+            self._validate_recovery(signal, approval, stored)
+            decision = stored
         notification = self._notification(signal, decision)
         payload = render_json(notification)
 
@@ -164,17 +176,36 @@ class DeliveryService:
             self._store.put_delivery(record)
             return DeliveryOutcome(record=record, action=DeliveryAction.REJECTED)
 
-        fill = Fill(
-            action=FillAction.OPEN,
-            symbol=signal.symbol,
-            quantity=decision.approved_quantity,
-            price=signal.entry_price,
-            fee=Decimal(0),
-            filled_at_ms=now,
-        )
-        self._risk.record_fill(signal.signal_id, fill, now_ms=now)
-        self._store.put_trade(
-            PaperTrade(
+        if approval is None or approval.filled_quantity == 0:
+            fill = Fill(
+                action=FillAction.OPEN,
+                symbol=signal.symbol,
+                quantity=decision.approved_quantity,
+                price=signal.entry_price,
+                fee=Decimal(0),
+                filled_at_ms=now,
+            )
+            self._risk.record_fill(
+                signal.signal_id,
+                fill,
+                now_ms=now,
+                fill_key=f"delivery-open:{signal.signal_id}",
+            )
+        self._validate_open_state(signal, decision, now)
+
+        existing_trade = self._store.get_trade(signal.signal_id)
+        if existing_trade is not None:
+            if (
+                existing_trade.symbol != signal.symbol
+                or existing_trade.quantity != decision.approved_quantity
+                or existing_trade.entry_price != signal.entry_price
+                or existing_trade.stop_price != signal.stop_price
+                or existing_trade.target_price != signal.target_price
+            ):
+                raise StoreError(f"paper trade for {signal.signal_id} does not match the signal")
+            trade = existing_trade
+        else:
+            trade = PaperTrade(
                 signal_id=signal.signal_id,
                 symbol=signal.symbol,
                 quantity=decision.approved_quantity,
@@ -183,7 +214,7 @@ class DeliveryService:
                 target_price=signal.target_price,
                 opened_at_ms=now,
             )
-        )
+        self._store.put_trade(trade)
         record = DeliveryRecord(
             signal_id=signal.signal_id,
             status=DeliveryStatus.PENDING,
@@ -192,6 +223,56 @@ class DeliveryService:
         )
         self._store.put_delivery(record)
         return self._send(record, DeliveryAction.DELIVERED)
+
+    def _validate_recovery(
+        self, signal: SignalCandidate, approval: Approval, decision: RiskDecision
+    ) -> None:
+        if not decision.approved:
+            raise StoreError(
+                f"signal {signal.signal_id} has an approval but its decision is rejected"
+            )
+        if (
+            decision.signal_id != signal.signal_id
+            or approval.symbol != signal.symbol
+            or approval.stop_price != signal.stop_price
+            or approval.target_price != signal.target_price
+            or approval.quantity != decision.approved_quantity
+            or approval.notional != decision.approved_notional
+        ):
+            raise StoreError(f"stored approval for {signal.signal_id} does not match the signal")
+        if approval.filled_quantity not in (Decimal(0), approval.quantity):
+            raise StoreError(
+                f"approval for {signal.signal_id} has a partial fill that delivery cannot recover"
+            )
+        if approval.consumed_at_ms is None and approval.filled_quantity != 0:
+            raise StoreError(f"approval for {signal.signal_id} has an inconsistent fill state")
+        if approval.consumed_at_ms is not None and approval.filled_quantity != approval.quantity:
+            raise StoreError(f"approval for {signal.signal_id} is consumed without a full fill")
+
+    def _validate_open_state(
+        self, signal: SignalCandidate, decision: RiskDecision, now: int
+    ) -> None:
+        approval = self._risk.approval(signal.signal_id)
+        if (
+            approval is None
+            or approval.consumed_at_ms is None
+            or approval.filled_quantity != approval.quantity
+        ):
+            raise StoreError(f"risk fill for {signal.signal_id} did not consume the approval")
+        position = next(
+            (
+                item
+                for item in self._risk.positions(now_ms=now)
+                if item.signal_id == signal.signal_id
+            ),
+            None,
+        )
+        if (
+            position is None
+            or position.symbol != signal.symbol
+            or position.quantity != decision.approved_quantity
+        ):
+            raise StoreError(f"risk book has no matching position for {signal.signal_id}")
 
     def deliver_file(self, path: str | Path) -> list[DeliveryOutcome]:
         return [self.deliver(signal) for signal in load_signals(path)]
@@ -230,6 +311,7 @@ class DeliveryService:
                     filled_at_ms=now,
                 ),
                 now_ms=now,
+                fill_key=f"delivery-exit:{trade.signal_id}",
             )
             self._store.close_trade(
                 trade.signal_id,

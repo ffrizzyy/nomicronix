@@ -85,7 +85,7 @@ Arrow direction is the build order. Tests mirror it.
 | Wall clock leaks into replay | Med | Signal candle close is the only default event time |
 | Telegram token leaks in an error | High | Never print the URL; redacted `DeliveryError` messages |
 | Stop and target both crossed | Med | Stop-first, documented conservative rule |
-| Outbox and risk fill diverge | Med | Documented at-most-once window; no second position possible |
+| Outbox and risk fill diverge | Med | Deterministic open/exit fill keys and replay recovery from stored decision, approval and position; inconsistent state fails closed |
 
 ## Verification Checkpoints
 

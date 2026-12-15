@@ -233,3 +233,137 @@ def test_deliver_file_reads_a_strategy_engine_result(harness: Harness, tmp_path:
         DeliveryAction.DELIVERED,
         DeliveryAction.REJECTED,
     ]
+
+
+def test_replay_after_a_crash_before_the_risk_fill_recovers_the_delivery(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    signal = make_candidate()
+
+    def crash(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("simulated crash before the risk fill")
+
+    monkeypatch.setattr(harness.risk, "record_fill", crash)
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        harness.service.deliver(signal)
+    monkeypatch.undo()
+
+    approval = harness.risk.approval(signal.signal_id)
+    assert approval is not None
+    assert approval.filled_quantity == 0
+    assert approval.consumed_at_ms is None
+    assert harness.delivery_store.get_trade(signal.signal_id) is None
+    assert harness.delivery_store.get_delivery(signal.signal_id) is None
+
+    outcome = harness.service.deliver(signal)
+
+    assert outcome.action is DeliveryAction.DELIVERED
+    assert len(harness.sinks[0].sent) == 1
+    assert len(harness.risk.positions()) == 1
+    assert len(harness.delivery_store.all_trades()) == 1
+    assert harness.delivery_store.delivery_totals().delivered == 1
+
+
+def test_replay_after_a_crash_before_the_paper_trade_recovers(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    signal = make_candidate()
+
+    def crash(trade: object) -> None:
+        raise RuntimeError("simulated crash before the paper trade")
+
+    monkeypatch.setattr(harness.delivery_store, "put_trade", crash)
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        harness.service.deliver(signal)
+    monkeypatch.undo()
+
+    approval = harness.risk.approval(signal.signal_id)
+    assert approval is not None
+    assert approval.consumed_at_ms is not None
+    assert len(harness.risk.positions()) == 1
+    assert harness.delivery_store.get_trade(signal.signal_id) is None
+    assert harness.delivery_store.get_delivery(signal.signal_id) is None
+
+    outcome = harness.service.deliver(signal)
+
+    assert outcome.action is DeliveryAction.DELIVERED
+    assert len(harness.sinks[0].sent) == 1
+    assert len(harness.risk.positions()) == 1
+    assert len(harness.delivery_store.all_trades()) == 1
+    assert harness.delivery_store.delivery_totals().delivered == 1
+
+
+def test_replay_after_a_crash_before_the_outbox_row_recovers(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    signal = make_candidate()
+
+    def crash(record: object) -> None:
+        raise RuntimeError("simulated crash before the outbox row")
+
+    monkeypatch.setattr(harness.delivery_store, "put_delivery", crash)
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        harness.service.deliver(signal)
+    monkeypatch.undo()
+
+    assert harness.delivery_store.get_trade(signal.signal_id) is not None
+    assert harness.delivery_store.get_delivery(signal.signal_id) is None
+
+    outcome = harness.service.deliver(signal)
+
+    assert outcome.action is DeliveryAction.DELIVERED
+    assert len(harness.sinks[0].sent) == 1
+    assert len(harness.risk.positions()) == 1
+    assert len(harness.delivery_store.all_trades()) == 1
+
+
+def test_recovery_fails_closed_when_the_approval_is_inconsistent(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nomicronix.signal_delivery.models import StoreError
+
+    signal = make_candidate()
+
+    def crash(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("simulated crash before the risk fill")
+
+    monkeypatch.setattr(harness.risk, "record_fill", crash)
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        harness.service.deliver(signal)
+    monkeypatch.undo()
+    harness.risk.expire_approval(signal.signal_id, now_ms=signal.created_at_ms + 1)
+
+    with pytest.raises(StoreError, match="consumed without a full fill"):
+        harness.service.deliver(signal)
+
+    assert harness.risk.positions() == ()
+    assert harness.delivery_store.get_trade(signal.signal_id) is None
+    assert harness.delivery_store.get_delivery(signal.signal_id) is None
+    assert harness.sinks[0].sent == []
+
+
+def test_tick_replay_after_a_crash_before_closing_the_trade_is_safe(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    signal = make_candidate()
+    harness.service.deliver(signal)
+    close_at = signal.created_at_ms + 60_000
+
+    def crash(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("simulated crash before closing the trade")
+
+    monkeypatch.setattr(harness.delivery_store, "close_trade", crash)
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        harness.service.tick({"BTC/USDT": Decimal("116")}, now_ms=close_at)
+    monkeypatch.undo()
+
+    assert harness.risk.status().open_positions == 0
+    trade = harness.delivery_store.get_trade(signal.signal_id)
+    assert trade is not None
+    assert trade.is_open
+
+    result = harness.service.tick({"BTC/USDT": Decimal("116")}, now_ms=close_at)
+
+    assert len(result.closed) == 1
+    assert result.closed[0].exit_reason == "target"
+    assert len(harness.risk.positions()) == 0

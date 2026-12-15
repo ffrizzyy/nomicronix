@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping
 from decimal import Decimal
 
@@ -20,7 +21,7 @@ from nomicronix.risk_engine.models import (
     utc_now_ms,
 )
 from nomicronix.risk_engine.state import PortfolioState
-from nomicronix.risk_engine.store import ApprovalError, RiskStateStore
+from nomicronix.risk_engine.store import ApprovalError, RiskStateStore, StoreError
 
 
 class RiskService:
@@ -84,6 +85,28 @@ class RiskService:
     def approval(self, signal_id: str) -> Approval | None:
         """Read-only approval lookup for replay-safe callers."""
         return self._store.load_approval(signal_id)
+
+    def decision(self, signal_id: str) -> RiskDecision | None:
+        """Read-only lookup of the last persisted decision for a signal."""
+        rows = self._store.decisions_for(signal_id)
+        if not rows:
+            return None
+        try:
+            raw = json.loads(str(rows[-1]["decision_json"]))
+            if not isinstance(raw, dict):
+                raise ValueError("decision must be an object")
+            return RiskDecision(
+                approved=bool(raw["approved"]),
+                signal_id=str(raw["signal_id"]),
+                approved_quantity=Decimal(str(raw["approved_quantity"])),
+                approved_notional=Decimal(str(raw["approved_notional"])),
+                risk_amount=Decimal(str(raw["risk_amount"])),
+                reward_risk=Decimal(str(raw["reward_risk"])),
+                reasons=tuple(RejectReason(str(reason)) for reason in raw.get("reasons", ())),
+                rule_trace=tuple(str(step) for step in raw.get("rule_trace", ())),
+            )
+        except (KeyError, TypeError, ValueError, ArithmeticError, json.JSONDecodeError) as exc:
+            raise StoreError(f"decision for signal {signal_id} is corrupt: {exc}") from exc
 
     def has_open_position(self, symbol: str, now_ms: int | None = None) -> bool:
         return any(position.symbol == symbol for position in self.positions(now_ms))

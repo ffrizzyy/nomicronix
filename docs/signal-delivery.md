@@ -86,20 +86,33 @@ For each signal in file order:
 1. If a delivery row exists for `signal_id`:
    - `delivered` or `rejected`: skip.
    - `pending` or `failed`: resend the stored payload; do not re-check risk.
-2. Mark the risk account at the signal's candle close, using its entry price.
-   This keeps replay state fresh without a wall clock.
-3. Build a `TradeProposal` and call `RiskService.check` with
-   `now_ms = signal.created_at_ms`.
+2. If an approval for `signal_id` already exists (a crash left it behind),
+   skip the mark/check pair and recover from the stored decision; otherwise mark
+   the risk account at the signal's candle close with its entry price and build
+   a `TradeProposal`.
+3. Call `RiskService.check` with `now_ms = signal.created_at_ms`.
 4. If rejected: store a `rejected` outbox row and never send a trade alert.
 5. If approved: call `RiskService.record_fill` with one full OPEN fill at the
-   entry price, fee zero. Persist the `pending` outbox row and the paper trade.
+   entry price, fee zero and the deterministic key
+   `delivery-open:<signal_id>`. Persist the paper trade and the `pending`
+   outbox row.
 6. Send to every configured sink. Mark the row `delivered`; on a sink error mark
    it `failed` and raise `DeliveryError` (CLI exit `2`).
 
 The outbox makes local delivery idempotent. Re-running the same file never
-duplicates a delivery or a position. A crash between the risk fill and the
-outbox insert is the one at-most-once window; it is documented and still cannot
-create a second position.
+duplicates a delivery or a position. Open and exit fills both carry
+deterministic risk fill keys (`delivery-open:<signal_id>` and
+`delivery-exit:<signal_id>`), so replaying after a crash is a no-op for state
+that was already committed.
+
+If a crash lands between the risk fill and the outbox insert, replay recovers
+without inventing state: the stored decision and approval must match the signal
+(symbol, stop, target, quantity, notional), the idempotent fill must resolve to
+one full risk position, and an existing paper trade must match the same levels.
+Only then is the missing paper trade or `pending` outbox row recreated and sent.
+Any inconsistency raises a store error and fails closed. A crash during `tick`
+after the risk close but before the paper trade close similarly replays safely
+through the exit fill key.
 
 ## Paper tracking
 
