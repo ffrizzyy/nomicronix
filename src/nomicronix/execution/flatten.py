@@ -263,11 +263,34 @@ def flatten(
             )
             continue
         quantity = sellable
-        client_order_id = intent_id_for(f"flatten:{position.signal_id}")
+        attempt = sum(
+            1
+            for event in store.events_for(intent_id_for(position.signal_id))
+            if event.event_type == EventType.FLATTENED and event.payload.get("action") == "sell"
+        )
+        client_order_id = intent_id_for(f"flatten:{position.signal_id}:{attempt}")
+        store.append_event(
+            OrderEvent(
+                intent_id_for(position.signal_id),
+                EventType.FLATTENED,
+                now,
+                {
+                    "action": "sell",
+                    "client_order_id": client_order_id,
+                    "symbol": position.symbol,
+                    "quantity": str(quantity),
+                    "attempt": attempt,
+                },
+            )
+        )
         order = adapter.create_market_order(position.symbol, "sell", quantity, client_order_id)
         order, is_open = _poll(adapter, order, config, clock=clock, sleep=sleep)
         if is_open:
             timed_out.append(position.signal_id)
+        if order.side != "sell":
+            raise ExchangeError(
+                f"flatten order side {order.side!r} is not sell", code="wrong_order"
+            )
 
         filled = order.filled_quantity
         if filled > position.quantity:
@@ -291,7 +314,7 @@ def flatten(
                     filled_at_ms=now,
                 ),
                 now_ms=now,
-                fill_key=f"flatten:{client_order_id}:{filled}",
+                fill_key=f"flatten:{order.exchange_order_id}:{filled}",
             )
         closed.append(
             ClosedPosition(

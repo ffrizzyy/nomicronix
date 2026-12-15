@@ -82,7 +82,7 @@ def test_flatten_sells_the_open_position_and_reports_the_close() -> None:
             signal.symbol,
             "sell",
             Decimal("1"),
-            intent_id_for(f"flatten:{signal.signal_id}"),
+            intent_id_for(f"flatten:{signal.signal_id}:0"),
         )
         events = harness.store.events_for(intent.intent_id)
         assert str(events[-1].event_type) == "flattened"
@@ -104,7 +104,7 @@ def test_flatten_works_while_the_kill_switch_is_engaged() -> None:
 def test_a_partial_flatten_leaves_the_remainder_open() -> None:
     harness, signal, _ = filled_harness()
     try:
-        client_id = intent_id_for(f"flatten:{signal.signal_id}")
+        client_id = intent_id_for(f"flatten:{signal.signal_id}:0")
         harness.adapter.queue(
             client_id,
             make_order(
@@ -124,6 +124,25 @@ def test_a_partial_flatten_leaves_the_remainder_open() -> None:
         positions = harness.risk.positions()
         assert len(positions) == 1
         assert positions[0].quantity == Decimal("0.5")
+
+        second_id = intent_id_for(f"flatten:{signal.signal_id}:1")
+        harness.adapter.queue(
+            second_id,
+            make_order(
+                client_order_id=second_id,
+                exchange_order_id="ex-flat-2",
+                side="sell",
+                status=OrderStatus.CLOSED,
+                filled_quantity="0.5",
+                average_price="90",
+                raw_status="FILLED",
+            ),
+        )
+        second = harness.service.flatten("FLATTEN NOW")
+
+        assert second.closed[0].filled_quantity == Decimal("0.5")
+        assert harness.risk.positions() == ()
+        assert [call[3] for call in harness.adapter.create_calls[-2:]] == [client_id, second_id]
     finally:
         harness.close()
 
@@ -386,7 +405,7 @@ def test_flatten_journals_an_unknown_exchange_order() -> None:
 def test_a_flatten_sell_that_never_terminal_finishes_reports_it() -> None:
     harness, signal, _ = filled_harness()
     try:
-        client_id = intent_id_for(f"flatten:{signal.signal_id}")
+        client_id = intent_id_for(f"flatten:{signal.signal_id}:0")
         harness.adapter.queue(
             client_id,
             make_order(client_order_id=client_id, side="sell", status=OrderStatus.OPEN),
@@ -402,7 +421,7 @@ def test_a_flatten_sell_that_never_terminal_finishes_reports_it() -> None:
 def test_a_flatten_sell_cannot_fill_more_than_the_position() -> None:
     harness, signal, _ = filled_harness()
     try:
-        client_id = intent_id_for(f"flatten:{signal.signal_id}")
+        client_id = intent_id_for(f"flatten:{signal.signal_id}:0")
         harness.adapter.queue(
             client_id,
             make_order(
@@ -468,5 +487,29 @@ def test_service_properties_expose_the_wiring() -> None:
         assert harness.service.store is harness.store
         assert harness.service.adapter is harness.adapter
         assert harness.service.risk is harness.risk
+    finally:
+        harness.close()
+
+
+def test_a_flatten_order_with_the_wrong_side_is_rejected() -> None:
+    harness, signal, _ = filled_harness()
+    try:
+        client_id = intent_id_for(f"flatten:{signal.signal_id}:0")
+        harness.adapter.queue(
+            client_id,
+            make_order(
+                client_order_id=client_id,
+                side="buy",
+                status=OrderStatus.CLOSED,
+                quantity="1",
+                filled_quantity="1",
+                average_price="100",
+                raw_status="FILLED",
+            ),
+        )
+        with pytest.raises(ExchangeError) as caught:
+            harness.service.flatten("FLATTEN NOW")
+        assert caught.value.code == "wrong_order"
+        assert len(harness.risk.positions()) == 1
     finally:
         harness.close()
