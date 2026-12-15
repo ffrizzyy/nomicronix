@@ -126,7 +126,7 @@ def test_open_position_is_forced_closed_at_the_end() -> None:
     )
     result = run_backtest_on_candles(candles, EntryOnce(), config)
     assert result.trades[0].exit_reason is ExitReason.END_OF_DATA
-    assert result.equity_curve[-1].exposed is False
+    assert result.equity_curve[-1].exposed is True
 
 
 def test_run_backtest_reads_from_the_store() -> None:

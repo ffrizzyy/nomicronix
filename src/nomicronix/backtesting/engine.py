@@ -80,11 +80,12 @@ def run_backtest_on_candles(
     last = candles[-1]
     if pending is not None:
         broker.skip(last, SkipReason.END_OF_DATA_PENDING, "signal on the final candle")
+    exposed = broker.position is not None
     broker.force_close(last)
     equity_curve[-1] = EquityPoint(
         time_ms=last.open_time_ms,
         equity=broker.equity(last.close),
-        exposed=False,
+        exposed=exposed,
     )
 
     window_candles = [c for c in candles if c.open_time_ms >= config.start_ms]

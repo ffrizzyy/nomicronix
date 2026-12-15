@@ -101,7 +101,8 @@ quantity step, 100 minimum candles, 0 warm-up candles.
   is deliberately conservative.
 - Stops and targets become active on the entry candle after the entry fill.
 - At the end of the data range an open position is closed at the last close with
-  slippage and fee, exit reason `END_OF_DATA`.
+  slippage and fee, exit reason `END_OF_DATA`. The final equity point stays
+  marked `exposed = true` because the position was open for that close.
 
 **Accounting**
 
@@ -128,7 +129,7 @@ quantity step, 100 minimum candles, 0 warm-up candles.
 | Average win / loss | Mean P&L of winning and losing trades |
 | Fees paid | Sum of all fees |
 | Turnover | Sum of buy and sell notional |
-| Exposure | Candle closes with an open position / total candle closes |
+| Exposure | Candle closes with an open position (including a final forced-close candle) / total candle closes |
 | Trade count | Number of closed trades |
 
 Annualization periods: `15m` 35,040; `1h` 8,760; `4h` 2,190; `1d` 365.
