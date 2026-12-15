@@ -134,7 +134,7 @@ examples/make_proposal.py     writes a fresh, valid proposal for a manual check
 examples/proposal.json        static proposal schema sample (timestamp is stale)
 examples/strategies.py        SmaCross, BuyAndHold and AlwaysFlat examples
 examples/strategy_models.py   built-in and custom signal proposers
-scripts/paper_cycle.py        one schedulable backfill → mark → scan → deliver → readiness cycle
+scripts/paper_cycle.py        one schedulable backfill → mark → scan → deliver → retry → readiness cycle
 src/nomicronix/
   market_data/                ccxt adapter, SQLite store, backfill, live updater
   risk_engine/                pure rules, sizing, state, SQLite journal, CLI
@@ -264,7 +264,9 @@ paper-trade rules. The promotion gate needs 28 days of wall time, so
 `scripts/paper_cycle.py` is meant to run from cron or Task Scheduler; it cannot
 shortcut the clock. Each cycle also runs bounded outbox `retry` after delivery
 and before readiness, so a transient sink failure is retried without manual
-intervention.
+intervention. Live cycles hold a single-instance lock (`data/paper-cycle.lock`
+by default), so an overlapping run exits `0` as skipped instead of racing on the
+ledgers; `--dry-run` never takes the lock.
 
 ### execution
 
@@ -348,7 +350,8 @@ typing and a coverage floor. No CI job needs exchange credentials.
   stops checked before targets. It has no built-in scheduler or background retry
   daemon; `retry` resends pending/failed outbox rows with bounded exponential
   backoff when invoked, and Telegram is its only remote sink.
-  `scripts/paper_cycle.py` runs one cycle and the owner schedules it. Its
+  `scripts/paper_cycle.py` runs one cycle behind a single-instance lock and the
+  owner schedules it. Its
   `readiness` command is the promotion gate for `execution`: at least 30 closed
   trades over 28 days with positive expectancy after assumed costs. `execution
   submit` enforces the same criteria from the delivery ledger (`--delivery-db`),

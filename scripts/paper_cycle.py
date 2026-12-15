@@ -27,6 +27,12 @@ Scheduler, a timer unit) decides how often. A readiness failure is reported but
 does not fail the cycle, because the gate is expected to stay red while the
 record accumulates.
 
+A live cycle holds an advisory single-instance lock (`--lock-file`, default
+`data/paper-cycle.lock`) for its whole run. If another cycle already holds it,
+the new invocation prints `skipped: another paper cycle is already running` and
+exits `0` without touching any database or result file. `--dry-run` never takes
+the lock.
+
 Usage, from the repository root:
 
     uv run python scripts/paper_cycle.py
@@ -36,6 +42,8 @@ Usage, from the repository root:
 from __future__ import annotations
 
 import argparse
+import importlib
+import os
 import shlex
 import subprocess
 import sys
@@ -43,6 +51,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any, BinaryIO
 
 from nomicronix.market_data.models import Timeframe
 from nomicronix.market_data.store import SqliteStore
@@ -60,6 +69,62 @@ DEFAULT_SYMBOLS = (
     "ADA/USDT",
 )
 DEFAULT_RISK_CONFIG = ROOT / "config" / "risk.toml"
+
+
+def _lock(handle: BinaryIO) -> None:
+    if os.name == "nt":
+        msvcrt: Any = importlib.import_module("msvcrt")
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        fcntl: Any = importlib.import_module("fcntl")
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _unlock(handle: BinaryIO) -> None:
+    if os.name == "nt":
+        msvcrt: Any = importlib.import_module("msvcrt")
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        fcntl: Any = importlib.import_module("fcntl")
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+class CycleLock:
+    """Advisory single-instance lock; the OS releases it if the process dies."""
+
+    def __init__(self, path: str | Path) -> None:
+        self.path = Path(path)
+        self._handle: BinaryIO | None = None
+
+    def acquire(self) -> bool:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            handle = self.path.open("r+b")
+        except FileNotFoundError:
+            handle = self.path.open("w+b")
+        try:
+            handle.seek(0, os.SEEK_END)
+            if handle.tell() == 0:
+                handle.write(b"\0")
+                handle.flush()
+            handle.seek(0)
+            _lock(handle)
+        except OSError:
+            handle.close()
+            return False
+        self._handle = handle
+        return True
+
+    def release(self) -> None:
+        handle = self._handle
+        self._handle = None
+        if handle is None:
+            return
+        try:
+            handle.seek(0)
+            _unlock(handle)
+        finally:
+            handle.close()
 
 
 @dataclass(frozen=True, slots=True)
@@ -437,6 +502,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="base exponential backoff for the retry step",
     )
     parser.add_argument("--timeout", type=float, default=1800.0, help="seconds per step")
+    parser.add_argument(
+        "--lock-file",
+        default="data/paper-cycle.lock",
+        help="single-instance lock for live cycles; ignored with --dry-run",
+    )
     parser.add_argument("--dry-run", action="store_true", help="print the commands only")
     return parser
 
@@ -494,13 +564,30 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
-    return run_cycle(
-        plan,
-        runner=_runner(dry_run=args.dry_run, timeout=args.timeout),
-        price_resolver=lambda: latest_prices(
-            args.market_db, args.exchange, symbols, timeframe.value
-        ),
-    )
+    lock_path = Path(args.lock_file)
+    if not lock_path.is_absolute():
+        lock_path = ROOT / lock_path
+    lock = CycleLock(lock_path)
+    if not args.dry_run:
+        try:
+            acquired = lock.acquire()
+        except OSError as exc:
+            print(f"error: cannot open lock {lock_path}: {exc}", file=sys.stderr)
+            return 1
+        if not acquired:
+            print(f"skipped: another paper cycle is already running ({lock_path})")
+            return 0
+    try:
+        return run_cycle(
+            plan,
+            runner=_runner(dry_run=args.dry_run, timeout=args.timeout),
+            price_resolver=lambda: latest_prices(
+                args.market_db, args.exchange, symbols, timeframe.value
+            ),
+        )
+    finally:
+        if not args.dry_run:
+            lock.release()
 
 
 if __name__ == "__main__":

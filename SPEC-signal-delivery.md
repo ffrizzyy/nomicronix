@@ -280,7 +280,10 @@ and the decision journal. Delivery never writes those tables directly; it calls
   add fees, slippage and partial fills.
 - One position per symbol, inherited from `risk-engine`; no pyramiding.
 - No scheduler, background retry daemon or rate-limit handling. `tick` and
-  `retry` are owner-invoked; retries are bounded per invocation.
+  `retry` are owner-invoked; retries are bounded per invocation. The operational
+  `scripts/paper_cycle.py` wrapper holds an advisory single-instance lock for a
+  live cycle so overlapping runs skip cleanly instead of racing on the ledgers;
+  `--dry-run` takes no lock and a crashed process's lock is released by the OS.
 - Telegram is the only remote sink. Email and webhooks are future work.
 - The promotion gate is a minimum bar, not proof of edge.
 - Signals are research inputs and paper trades are not evidence of future

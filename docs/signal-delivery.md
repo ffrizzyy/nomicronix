@@ -197,6 +197,13 @@ scan and deliver each symbol, retry pending/failed outbox rows with bounded
 exponential backoff, then print readiness. Marking comes before delivery, so a
 trade opened this cycle is not stopped on the same candle that created it.
 
+A live cycle holds an advisory single-instance lock (`--lock-file`, default
+`data/paper-cycle.lock`) for its whole run. If another cycle already holds it,
+the new invocation prints `skipped: another paper cycle is already running` and
+exits `0` without touching the databases or result files. The OS releases the
+lock if the process dies, so a crashed cycle does not leave a stale lock that
+needs deleting. `--dry-run` never takes or creates the lock.
+
 ```bash
 # Print every command without running it
 uv run python scripts/paper_cycle.py --dry-run
@@ -209,6 +216,9 @@ uv run python scripts/paper_cycle.py
 
 # Tune the bounded outbox retry step
 uv run python scripts/paper_cycle.py --retry-max-attempts 5 --retry-backoff-ms 500
+
+# Use a different single-instance lock path
+uv run python scripts/paper_cycle.py --lock-file data/paper-cycle-alt.lock
 
 # Same, where api.binance.com is blocked but the spot mirror is reachable
 uv run python scripts/paper_cycle.py --api-url https://data-api.binance.vision/api/v3
@@ -363,8 +373,8 @@ without a `[promotion]` table uses the readiness defaults above.
 - One position per symbol, inherited from `risk-engine`; no pyramiding.
 - No built-in scheduler, background retry daemon or rate-limit handling. `tick`
   and `retry` are owner-invoked; retries are bounded per invocation.
-  [`../scripts/paper_cycle.py`](../scripts/paper_cycle.py) runs one cycle and the
-  scheduler stays external.
+  [`../scripts/paper_cycle.py`](../scripts/paper_cycle.py) runs one cycle behind
+  a single-instance lock and the scheduler stays external.
 - Telegram is the only remote sink. Email and webhooks are future work.
 - The promotion gate is a minimum bar, not proof of edge. Passing it only means
   the paper process was exercised without losing money after assumed costs.

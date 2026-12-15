@@ -150,6 +150,86 @@ def test_the_cycle_defaults_to_the_whole_basket_and_the_repo_risk_config() -> No
     assert Path(args.risk_config) == ROOT / "config" / "risk.toml"
     assert args.retry_max_attempts == 3
     assert args.retry_backoff_ms == 1000
+    assert args.lock_file == "data/paper-cycle.lock"
+
+
+def test_the_cycle_lock_refuses_a_second_holder(tmp_path: Path) -> None:
+    path = tmp_path / "paper-cycle.lock"
+    first = paper_cycle.CycleLock(path)
+    second = paper_cycle.CycleLock(path)
+    assert first.acquire()
+    try:
+        assert second.acquire() is False
+    finally:
+        first.release()
+    try:
+        assert second.acquire() is True
+    finally:
+        second.release()
+
+
+def test_an_overlapping_live_cycle_is_skipped_without_running_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    path = tmp_path / "paper-cycle.lock"
+    holder = paper_cycle.CycleLock(path)
+    assert holder.acquire()
+    called: list[str] = []
+    monkeypatch.setattr(
+        paper_cycle,
+        "run_cycle",
+        lambda *args, **kwargs: called.append("ran") or 0,
+    )
+    try:
+        code = paper_cycle.main(["--symbols", "BTC/USDT", "--lock-file", str(path)])
+    finally:
+        holder.release()
+
+    assert code == 0
+    assert called == []
+    assert "skipped: another paper cycle is already running" in capsys.readouterr().out
+
+
+def test_a_live_cycle_releases_the_lock_after_returning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "paper-cycle.lock"
+    monkeypatch.setattr(
+        paper_cycle,
+        "run_cycle",
+        lambda *args, **kwargs: 0,
+    )
+
+    assert paper_cycle.main(["--symbols", "BTC/USDT", "--lock-file", str(path)]) == 0
+
+    probe = paper_cycle.CycleLock(path)
+    assert probe.acquire()
+    probe.release()
+
+
+def test_dry_run_does_not_create_or_take_the_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    path = tmp_path / "paper-cycle.lock"
+    holder = paper_cycle.CycleLock(path)
+    assert holder.acquire()
+    try:
+        code = paper_cycle.main(
+            [
+                "--dry-run",
+                "--symbols",
+                "BTC/USDT",
+                "--since",
+                "2026-01-01",
+                "--lock-file",
+                str(path),
+            ]
+        )
+    finally:
+        holder.release()
+
+    assert code == 0
+    assert "nomicronix.market_data backfill" in capsys.readouterr().out
 
 
 def test_invalid_retry_flags_are_rejected(capsys) -> None:
