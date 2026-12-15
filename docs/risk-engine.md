@@ -221,8 +221,9 @@ an empty allowlist and malformed TOML.
 ## State and persistence
 
 - Default database: `data/risk.sqlite` (gitignored).
-- SQLite runs in WAL mode. Mutations use `BEGIN IMMEDIATE`; run one writer process
-  at a time. Do not hand-edit the database.
+- SQLite runs in WAL mode with a 30-second busy timeout. Mutations use
+  `BEGIN IMMEDIATE`; run one writer process at a time. Do not hand-edit the
+  database.
 - Tables:
   - `risk_state`: singleton row with cash, peak equity, day-start equity, UTC day,
     realized P&L today, kill switch, last mark time.

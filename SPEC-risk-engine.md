@@ -246,8 +246,9 @@ size is 1 unit (100 USDT notional), which is inside the 250 USDT position cap.
 ## State and Persistence
 
 - Default database: `data/risk.sqlite` (gitignored). The CLI accepts `--db`.
-- SQLite runs in WAL mode. Mutations use `BEGIN IMMEDIATE`; one writer process at
-  a time. Hand-editing the database is forbidden.
+- SQLite runs in WAL mode with a 30-second busy timeout. Mutations use
+  `BEGIN IMMEDIATE`; one writer process at a time. Hand-editing the database is
+  forbidden.
 - Tables:
   - `risk_state`: singleton row with cash, peak equity, day-start equity, UTC
     day, realized P&L today, kill switch, last mark time.

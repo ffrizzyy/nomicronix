@@ -181,3 +181,22 @@ def test_mark_round_trips_through_sqlite(tmp_path) -> None:
         assert service2.status().equity == Decimal("1010")
     finally:
         store2.close()
+
+
+def test_file_database_uses_wal_and_a_busy_timeout(tmp_path) -> None:
+    path = tmp_path / "risk.sqlite"
+    store = RiskStateStore(path)
+    try:
+        mode = store._conn.execute("PRAGMA journal_mode").fetchone()[0]
+        timeout_ms = store._conn.execute("PRAGMA busy_timeout").fetchone()[0]
+    finally:
+        store.close()
+
+    assert str(mode).lower() == "wal"
+    assert timeout_ms == 30_000
+
+    reopened = RiskStateStore(path)
+    try:
+        assert str(reopened._conn.execute("PRAGMA busy_timeout").fetchone()[0]) == "30000"
+    finally:
+        reopened.close()

@@ -21,6 +21,8 @@ from nomicronix.execution.models import (
     StoreError,
 )
 
+_BUSY_TIMEOUT_MS = 30_000
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS intents (
     intent_id        TEXT PRIMARY KEY,
@@ -165,8 +167,11 @@ class ExecutionStore:
     def __init__(self, path: str | Path) -> None:
         if str(path) != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(path), isolation_level=None)
+        self._conn = sqlite3.connect(
+            str(path), isolation_level=None, timeout=_BUSY_TIMEOUT_MS / 1000
+        )
         self._conn.row_factory = sqlite3.Row
+        self._conn.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}")
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._conn.executescript(_SCHEMA)

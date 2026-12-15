@@ -246,6 +246,9 @@ uv run python -m nomicronix.signal_delivery deliver \
 uv run python -m nomicronix.signal_delivery tick --price BTC/USDT=94.50
 uv run python -m nomicronix.signal_delivery report
 
+# Retry pending or failed outbox rows with bounded exponential backoff
+uv run python -m nomicronix.signal_delivery retry --max-attempts 3 --backoff-ms 1000
+
 # Check whether the paper record is strong enough to build execution
 uv run python -m nomicronix.signal_delivery readiness
 
@@ -288,14 +291,15 @@ uv run python -m nomicronix.execution flatten --confirm "FLATTEN NOW"
 ```
 
 `preflight` is a read-only report: live switches, credentials, spot-only, key
-permissions, clock skew and the paper-record gate in one run. Exit `0` means
-everything blocking passed; `2` lists the blockers.
+permissions and IP restriction, clock skew and the paper-record gate in one run.
+Exit `0` means everything blocking passed; `2` lists the blockers.
 
 The committed [`config/execution.toml`](config/execution.toml) is safe by
 default: `dry_run = true`, stage `shadow`, and `allow_live = false`. Every submit
-checks readiness, re-checks risk, re-applies the slippage ceiling, and refuses
-while reconciliation is unclean. Flatten caps each sell at the real exchange
-balance and reports paper-only positions as skipped instead of inventing a sell.
+checks readiness, re-checks risk, re-applies the slippage ceiling, validates the
+approved quantity and ask against the exchange symbol filters, and refuses while
+reconciliation is unclean. Flatten caps each sell at the real exchange balance
+and reports paper-only positions as skipped instead of inventing a sell.
 See [`docs/execution.md`](docs/execution.md) for the live switches, the readiness
 gate, the trade-only key checks and the panic path.
 
@@ -321,9 +325,10 @@ typing and a coverage floor. No CI job needs exchange credentials.
 
 ## Known limitations
 
-- `market-data` uses SQLite in WAL mode with a 30-second busy timeout, so readers can
-  read while a writer runs; writes still serialize, so use one writer process per
-  database file.
+- All SQLite stores (`market-data`, `risk-engine`, `signal-delivery`, `execution`)
+  use WAL mode with a 30-second busy timeout, so readers can read while a writer
+  runs; writes still serialize, so use one writer process per database file with
+  the `-wal` and `-shm` sidecar files left beside it while open.
 - `backtesting` handles one symbol and one timeframe per run, long only, with full
   fills. It does not simulate partial fills or `risk-engine` limits; it uses a
   fixed 25% notional sizer. Out-of-sample results are still research evidence.
@@ -335,20 +340,23 @@ typing and a coverage floor. No CI job needs exchange credentials.
   are fixed rule scores, not calibrated probabilities, and no AI provider is
   wired yet.
 - `signal-delivery` paper fills are full and fee-free at the planned price, with
-  stops checked before targets. It has no built-in scheduler or retry daemon, and
-  Telegram is its only remote sink; `scripts/paper_cycle.py` runs one cycle and
-  the owner schedules it. Its `readiness` command is the promotion gate for
-  `execution`: at least 30 closed trades over 28 days with positive expectancy
-  after assumed costs. `execution submit` enforces the same criteria from the
-  delivery ledger (`--delivery-db`), so live trading cannot start on an
-  unproven paper record.
+  stops checked before targets. It has no built-in scheduler or background retry
+  daemon; `retry` resends pending/failed outbox rows with bounded exponential
+  backoff when invoked, and Telegram is its only remote sink.
+  `scripts/paper_cycle.py` runs one cycle and the owner schedules it. Its
+  `readiness` command is the promotion gate for `execution`: at least 30 closed
+  trades over 28 days with positive expectancy after assumed costs. `execution
+  submit` enforces the same criteria from the delivery ledger (`--delivery-db`),
+  so live trading cannot start on an unproven paper record.
 - `execution` supports stages 1 and 2 only: shadow intents and one owner-approved
   spot market order at a time. It is Binance-through-ccxt only, long only, with
   no OCO brackets or exchange-side stops. Stage 3 autonomy is out of scope.
-  Fills carry a durable idempotency key, so a crash replay cannot open a position
-  twice; the risk and execution writes are still two commits. `signal-delivery
-  readiness` still exits `2` on this checkout, so live trading remains an owner
-  decision, not a default.
+  `submit` validates live exchange symbol filters and rejects rather than
+  resizes; startup and `preflight` enforce the key's IP-restriction flag when the
+  exchange reports it. Fills carry a durable idempotency key, so a crash replay
+  cannot open a position twice; the risk and execution writes are still two
+  commits. `signal-delivery readiness` still exits `2` on this checkout, so live
+  trading remains an owner decision, not a default.
 
 ## License
 

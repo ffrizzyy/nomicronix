@@ -165,3 +165,16 @@ def test_data_survives_reopen(tmp_path: Path) -> None:
         assert reopened.get_trade(trade.signal_id) == trade
     finally:
         reopened.close()
+
+
+def test_file_database_uses_wal_and_a_busy_timeout(tmp_path: Path) -> None:
+    path = tmp_path / "delivery.sqlite"
+    store = DeliveryStore(path)
+    try:
+        mode = store._conn.execute("PRAGMA journal_mode").fetchone()[0]
+        timeout_ms = store._conn.execute("PRAGMA busy_timeout").fetchone()[0]
+    finally:
+        store.close()
+
+    assert str(mode).lower() == "wal"
+    assert timeout_ms == 30_000

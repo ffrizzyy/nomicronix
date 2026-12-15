@@ -137,12 +137,13 @@ instead of hiding it, which is the intended behaviour.
 
 ## Known limitations
 
-- **WAL, one writer at a time.** The SQLite file runs in WAL mode with a 30-second
-  busy timeout, so a reader (`backtesting`, `strategy-engine`, `verify`) can read while
-  `live` or `backfill` writes, and a writer waits briefly for a lock instead of failing
-  immediately. Writes still serialize, so do not run two independent writers against
-  the same database. The `-wal` and `-shm` sidecar files belong to the database while
-  it is open.
+- **WAL, one writer at a time.** This store (like every SQLite store in the
+  project) runs in WAL mode with a 30-second busy timeout, so a reader
+  (`backtesting`, `strategy-engine`, `verify`) can read while `live` or
+  `backfill` writes, and a writer waits briefly for a lock instead of failing
+  immediately. Writes still serialize, so do not run two independent writers
+  against the same database. The `-wal` and `-shm` sidecar files belong to the
+  database while it is open.
 - Stopping `live` with SIGTERM (not Ctrl-C) just ends the process. That is safe, since the
   next start catches up.
 - Spot candles only. Order book depth and funding rates are out of scope for now.

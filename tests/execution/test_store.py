@@ -288,3 +288,16 @@ def test_an_unknown_order_status_is_a_store_error(tmp_path) -> None:
             reopened.list_orders()
     finally:
         reopened.close()
+
+
+def test_file_database_uses_wal_and_a_busy_timeout(tmp_path) -> None:
+    path = tmp_path / "execution.sqlite"
+    store = ExecutionStore(path)
+    try:
+        mode = store._conn.execute("PRAGMA journal_mode").fetchone()[0]
+        timeout_ms = store._conn.execute("PRAGMA busy_timeout").fetchone()[0]
+    finally:
+        store.close()
+
+    assert str(mode).lower() == "wal"
+    assert timeout_ms == 30_000
