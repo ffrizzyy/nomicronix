@@ -9,6 +9,7 @@ from nomicronix.execution.models import (
     IntentError,
     IntentState,
     OrderStatus,
+    SymbolFilters,
     intent_id_for,
 )
 from tests.execution.fakes import NOW_MS, make_intent, make_order
@@ -135,10 +136,120 @@ def test_a_paper_position_without_exchange_balance_is_skipped() -> None:
 
         assert flattened.closed == ()
         assert flattened.skipped == (signal.signal_id,)
+        assert flattened.skipped_reasons == ((signal.signal_id, "no_exchange_balance"),)
         assert len(harness.adapter.create_calls) == before
         assert len(harness.risk.positions()) == 1
         events = harness.store.events_for(intent_id_for(signal.signal_id))
         assert events[-1].payload["reason"] == "no_exchange_balance"
+    finally:
+        harness.close()
+
+
+def test_flatten_quantizes_a_sell_down_to_the_exchange_step() -> None:
+    harness, signal, _ = filled_harness()
+    try:
+        harness.adapter.symbol_filters[signal.symbol] = SymbolFilters(
+            symbol=signal.symbol,
+            quantity_step=Decimal("0.3"),
+            min_quantity=Decimal("0.1"),
+            min_notional=Decimal("0"),
+        )
+        flattened = harness.service.flatten("FLATTEN NOW")
+
+        assert len(flattened.closed) == 1
+        assert flattened.closed[0].requested_quantity == Decimal("1")
+        assert flattened.closed[0].filled_quantity == Decimal("0.9")
+        assert harness.adapter.create_calls[-1][2] == Decimal("0.9")
+        positions = harness.risk.positions()
+        assert len(positions) == 1
+        assert positions[0].quantity == Decimal("0.1")
+    finally:
+        harness.close()
+
+
+def test_flatten_caps_a_sell_at_the_exchange_max_quantity() -> None:
+    harness, signal, _ = filled_harness()
+    try:
+        harness.adapter.symbol_filters[signal.symbol] = SymbolFilters(
+            symbol=signal.symbol,
+            quantity_step=Decimal("0.1"),
+            min_quantity=Decimal("0.1"),
+            max_quantity=Decimal("0.8"),
+            min_notional=Decimal("10"),
+        )
+        flattened = harness.service.flatten("FLATTEN NOW")
+
+        assert len(flattened.closed) == 1
+        assert flattened.closed[0].filled_quantity == Decimal("0.8")
+        assert harness.adapter.create_calls[-1][2] == Decimal("0.8")
+        positions = harness.risk.positions()
+        assert len(positions) == 1
+        assert positions[0].quantity == Decimal("0.2")
+    finally:
+        harness.close()
+
+
+def test_flatten_skips_dust_below_the_exchange_minimum_quantity() -> None:
+    harness, signal, _ = filled_harness()
+    try:
+        harness.adapter.balance_map = {"BTC": Decimal("0.000001")}
+        before = len(harness.adapter.create_calls)
+        flattened = harness.service.flatten("FLATTEN NOW")
+
+        assert flattened.closed == ()
+        assert flattened.skipped == (signal.signal_id,)
+        assert flattened.skipped_reasons == ((signal.signal_id, "min_quantity"),)
+        assert len(harness.adapter.create_calls) == before
+        assert len(harness.risk.positions()) == 1
+        events = harness.store.events_for(intent_id_for(signal.signal_id))
+        payload = events[-1].payload
+        assert payload["action"] == "skip"
+        assert payload["reason"] == "min_quantity"
+        assert Decimal(str(payload["sell_quantity"])) == 0
+    finally:
+        harness.close()
+
+
+def test_flatten_skips_a_sell_below_minimum_notional() -> None:
+    harness, signal, _ = filled_harness()
+    try:
+        harness.adapter.balance_map = {"BTC": Decimal("0.05")}
+        before = len(harness.adapter.create_calls)
+        flattened = harness.service.flatten("FLATTEN NOW")
+
+        assert flattened.closed == ()
+        assert flattened.skipped == (signal.signal_id,)
+        assert flattened.skipped_reasons == ((signal.signal_id, "min_notional"),)
+        assert len(harness.adapter.create_calls) == before
+        assert len(harness.risk.positions()) == 1
+        events = harness.store.events_for(intent_id_for(signal.signal_id))
+        payload = events[-1].payload
+        assert payload["action"] == "skip"
+        assert payload["reason"] == "min_notional"
+        assert "min_notional" in payload["reasons"]
+    finally:
+        harness.close()
+
+
+def test_flatten_skips_when_symbol_filters_cannot_be_fetched() -> None:
+    harness, signal, _ = filled_harness()
+    try:
+        harness.adapter.failures["fetch_symbol_filters"] = ExchangeError(
+            "offline", code="network_error"
+        )
+        before = len(harness.adapter.create_calls)
+        flattened = harness.service.flatten("FLATTEN NOW")
+
+        assert flattened.closed == ()
+        assert flattened.skipped == (signal.signal_id,)
+        assert flattened.skipped_reasons == ((signal.signal_id, "symbol_filters"),)
+        assert len(harness.adapter.create_calls) == before
+        assert len(harness.risk.positions()) == 1
+        events = harness.store.events_for(intent_id_for(signal.signal_id))
+        payload = events[-1].payload
+        assert payload["action"] == "skip"
+        assert payload["reason"] == "symbol_filters"
+        assert payload["detail"] == "network_error"
     finally:
         harness.close()
 

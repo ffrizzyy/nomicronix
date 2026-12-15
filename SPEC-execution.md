@@ -168,13 +168,23 @@ These are the reason the module exists. Each is enforced, not documented away.
   order, and it expires any remaining approval.
 - `flatten --confirm "FLATTEN NOW"` cancels every open order and market-sells
   every open position at the exchange's best bid after re-reading the risk
-  status. Each sell is capped at the actual exchange balance; a position that
-  exists only in the paper book is skipped and reported rather than sold. It is
-  the panic button; it still reports fills through `record_fill`. It never
-  bypasses size limits because it only reduces exposure, and it works while the
-  kill switch is engaged for the same reason. Unknown exchange orders are
-  canceled too and journaled under a synthetic `nx-unknown-{client_id}` intent.
-  An incomplete flatten (timeout, skip or partial sell) exits `3`.
+  status. Each sell is capped at the actual exchange balance, capped at the
+  symbol's market max quantity, and rounded down to the allowed quantity step;
+  it is never rounded up. A position that exists only in the paper book, a
+  quantity that rounds down to zero, a sell below the exchange minimum quantity,
+  or a sell below minimum notional at the last risk mark is skipped and reported
+  with its journaled reason (`no_exchange_balance`, `symbol_filters`,
+  `min_quantity`, `min_notional`) rather than sold. A failed filter probe skips
+  only that position so other positions can still close. It is the panic button;
+  it still reports fills through `record_fill`. It never bypasses size limits
+  because it only reduces exposure, and it works while the kill switch is
+  engaged for the same reason. Unknown exchange orders are canceled too and
+  journaled under a synthetic `nx-unknown-{client_id}` intent. The reported
+  skipped signal ids also carry a `skipped_reasons` map. An incomplete flatten
+  (timeout, skip or partial sell) exits `3`.
+- Order quantities are passed to the exchange client as exact decimal strings,
+  never through binary `float`, so the approved or flatten-quantized `Decimal`
+  reaches the exchange request unchanged.
 
 ## Partial fills and the risk contract
 

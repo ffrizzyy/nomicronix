@@ -53,9 +53,16 @@ readiness later drops, so an in-flight order is never abandoned. Readiness only
 blocks a new order.
 
 `flatten` is the only command that works while the kill switch is engaged,
-because it can only reduce exposure. It caps each sell at the actual exchange
-balance and skips positions that exist only in the paper book, reporting them as
-`skipped`. An incomplete flatten exits `3`.
+because it can only reduce exposure. Each sell is capped at the actual exchange
+balance, then capped at the symbol's market max quantity and rounded down to its
+allowed quantity step; the sell is never rounded up. Positions that exist only
+in the paper book, quantities that round down to zero, sells below the exchange
+minimum quantity, and sells below minimum notional at the last risk mark are
+skipped and reported instead of sent. Every skip journals its reason
+(`no_exchange_balance`, `symbol_filters`, `min_quantity`, `min_notional`) under a
+`flattened` event; a failed filter probe skips that position so other positions
+can still close. `flatten` reports a `skipped_reasons` map alongside the skipped
+signal ids. An incomplete flatten exits `3`.
 
 ## Preflight
 
@@ -239,7 +246,9 @@ usable filter, submission is refused and the intent stays awaiting approval.
    stop/target and slippage guards, validates the quantity and ask against the
    exchange symbol filters, re-marks risk, reconciles, and sends a **spot market**
    order whose client order id is a deterministic `nx-` plus a truncated SHA-256
-   digest of the signal id (at most 36 characters, the Binance limit).
+   digest of the signal id (at most 36 characters, the Binance limit). The
+   quantity reaches ccxt as an exact decimal string (never through `float`), so
+   no precision is lost between `Decimal` sizing and the order request.
 4. It polls until terminal or `order_timeout_ms`. A timeout leaves the intent
    `submitted`; `reconcile` then matches it by client id, attaches the exchange
    order id when it can, applies the exchange snapshot to the journal and risk
@@ -327,7 +336,10 @@ The opt-in contract test reads a public ticker and cannot place an order.
   rebalancing.
 - `submit` validates the exchange's live symbol filters but does not quantize:
   an intent whose approved quantity or the current ask violates a filter is
-  rejected for a fresh signal rather than resized.
+  rejected for a fresh signal rather than resized. `flatten` is the exception
+  because it only reduces exposure: it caps and rounds the sell quantity down
+  to the exchange step/max and skips dust or below-minimum-notional sells with
+  journaled reasons.
 - `reconcile` validates and applies visible exchange snapshots, including
   terminal fills and cancels. An unknown non-open outcome stays manual and is
   never auto-resubmitted.

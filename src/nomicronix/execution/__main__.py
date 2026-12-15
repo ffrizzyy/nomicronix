@@ -282,6 +282,7 @@ def _run_flatten(args: argparse.Namespace) -> int:
         ],
         "timed_out": list(result.timed_out),
         "skipped": list(result.skipped),
+        "skipped_reasons": dict(result.skipped_reasons),
     }
     if args.json:
         print(json.dumps(payload, sort_keys=True, indent=2))
@@ -296,8 +297,9 @@ def _run_flatten(args: argparse.Namespace) -> int:
             )
         for signal_id in result.timed_out:
             print(f"still open: {signal_id}")
+        reason_by_id = dict(result.skipped_reasons)
         for signal_id in result.skipped:
-            print(f"skipped: {signal_id} has no exchange balance")
+            print(f"skipped: {signal_id} ({reason_by_id.get(signal_id, 'unknown')})")
     incomplete = (
         bool(result.timed_out)
         or bool(result.skipped)

@@ -273,7 +273,7 @@ class SymbolFilters:
         ):
             raise ValueError("max_price must not be below min_price")
 
-    def violations(self, quantity: Decimal, price: Decimal) -> tuple[str, ...]:
+    def quantity_violations(self, quantity: Decimal, price: Decimal) -> tuple[str, ...]:
         reasons: list[str] = []
         if quantity < self.min_quantity:
             reasons.append("min_quantity")
@@ -283,6 +283,10 @@ class SymbolFilters:
             reasons.append("quantity_step")
         if self.min_notional > 0 and quantity * price < self.min_notional:
             reasons.append("min_notional")
+        return tuple(reasons)
+
+    def price_violations(self, price: Decimal) -> tuple[str, ...]:
+        reasons: list[str] = []
         if self.price_step is not None and price % self.price_step != 0:
             reasons.append("price_step")
         if self.min_price is not None and price < self.min_price:
@@ -290,6 +294,9 @@ class SymbolFilters:
         if self.max_price is not None and price > self.max_price:
             reasons.append("max_price")
         return tuple(reasons)
+
+    def violations(self, quantity: Decimal, price: Decimal) -> tuple[str, ...]:
+        return self.quantity_violations(quantity, price) + self.price_violations(price)
 
 
 @dataclass(frozen=True, slots=True)

@@ -212,7 +212,7 @@ class CcxtAdapter:
                 symbol,
                 "market",
                 side,
-                float(quantity),
+                format(quantity, "f"),
                 None,
                 {"newClientOrderId": client_order_id},
             )

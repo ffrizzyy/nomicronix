@@ -96,7 +96,7 @@ class FakeClient:
         symbol: str,
         type: str,
         side: str,
-        amount: float,
+        amount: str,
         price: float | None = None,
         params: dict[str, str] | None = None,
     ) -> dict[str, object]:
@@ -313,7 +313,7 @@ def test_create_market_order_uses_the_client_order_id() -> None:
         "BTC/USDT",
         "market",
         "buy",
-        0.5,
+        "0.5",
         {"newClientOrderId": "nx-sig-1"},
     )
     assert order.client_order_id == "nx-sig-1"
@@ -323,6 +323,25 @@ def test_create_market_order_uses_the_client_order_id() -> None:
     assert order.average_price == Decimal("100.2")
     assert order.fee == Decimal("0.1")
     assert order.raw_status == "FILLED"
+
+
+@pytest.mark.parametrize(
+    ("quantity", "expected"),
+    [
+        ("0.1234567890123456789012345678", "0.1234567890123456789012345678"),
+        ("0.00000001", "0.00000001"),
+        ("1E-18", "0.000000000000000001"),
+    ],
+)
+def test_create_market_order_passes_the_exact_decimal_amount(quantity: str, expected: str) -> None:
+    client = FakeClient()
+    order = adapter(client).create_market_order("BTC/USDT", "buy", Decimal(quantity), "nx-sig-1")
+
+    amount = client.calls[0][4]
+    assert isinstance(amount, str)
+    assert amount == expected
+    assert Decimal(amount) == Decimal(quantity)
+    assert order.quantity == Decimal(quantity)
 
 
 @pytest.mark.parametrize(

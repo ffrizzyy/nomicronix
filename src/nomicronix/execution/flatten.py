@@ -24,8 +24,9 @@ from nomicronix.execution.models import (
     intent_id_for,
 )
 from nomicronix.execution.store import ExecutionStore
-from nomicronix.risk_engine.models import Fill, FillAction
+from nomicronix.risk_engine.models import Fill, FillAction, Position
 from nomicronix.risk_engine.service import RiskService
+from nomicronix.risk_engine.sizing import floor_to_step
 
 FLATTEN_PHRASE = "FLATTEN NOW"
 
@@ -46,6 +47,28 @@ class FlattenResult:
     closed: tuple[ClosedPosition, ...]
     timed_out: tuple[str, ...]
     skipped: tuple[str, ...] = ()
+    skipped_reasons: tuple[tuple[str, str], ...] = ()
+
+
+def _skip(
+    store: ExecutionStore,
+    now: int,
+    position: Position,
+    skipped: list[str],
+    skipped_reasons: list[tuple[str, str]],
+    reason: str,
+    payload: dict[str, object],
+) -> None:
+    skipped.append(position.signal_id)
+    skipped_reasons.append((position.signal_id, reason))
+    store.append_event(
+        OrderEvent(
+            intent_id_for(position.signal_id),
+            EventType.FLATTENED,
+            now,
+            {"action": "skip", "reason": reason, **payload},
+        )
+    )
 
 
 def _poll(
@@ -87,6 +110,7 @@ def flatten(
     canceled: list[str] = []
     timed_out: list[str] = []
     skipped: list[str] = []
+    skipped_reasons: list[tuple[str, str]] = []
 
     for order in adapter.open_orders():
         canceled_order = adapter.cancel_order(order.exchange_order_id, order.symbol)
@@ -115,21 +139,71 @@ def flatten(
         available = balances.get(base, Decimal(0))
         quantity = min(position.quantity, available)
         if quantity <= 0:
-            skipped.append(position.signal_id)
-            store.append_event(
-                OrderEvent(
-                    intent_id_for(position.signal_id),
-                    EventType.FLATTENED,
-                    now,
-                    {
-                        "action": "skip",
-                        "reason": "no_exchange_balance",
-                        "risk_quantity": str(position.quantity),
-                        "exchange_quantity": str(available),
-                    },
-                )
+            _skip(
+                store,
+                now,
+                position,
+                skipped,
+                skipped_reasons,
+                "no_exchange_balance",
+                {
+                    "risk_quantity": str(position.quantity),
+                    "exchange_quantity": str(available),
+                },
             )
             continue
+
+        try:
+            filters = adapter.fetch_symbol_filters(position.symbol)
+        except ExchangeError as exc:
+            _skip(
+                store,
+                now,
+                position,
+                skipped,
+                skipped_reasons,
+                "symbol_filters",
+                {
+                    "detail": exc.code,
+                    "risk_quantity": str(position.quantity),
+                    "exchange_quantity": str(available),
+                },
+            )
+            continue
+
+        sellable = quantity
+        if filters.max_quantity is not None:
+            sellable = min(sellable, filters.max_quantity)
+        sellable = floor_to_step(sellable, filters.quantity_step)
+        reasons = (
+            ("min_quantity",)
+            if sellable <= 0
+            else filters.quantity_violations(sellable, position.current_price)
+        )
+        if reasons:
+            _skip(
+                store,
+                now,
+                position,
+                skipped,
+                skipped_reasons,
+                reasons[0],
+                {
+                    "reasons": list(reasons),
+                    "risk_quantity": str(position.quantity),
+                    "exchange_quantity": str(available),
+                    "sell_quantity": str(sellable),
+                    "reference_price": str(position.current_price),
+                    "quantity_step": str(filters.quantity_step),
+                    "min_quantity": str(filters.min_quantity),
+                    "max_quantity": (
+                        None if filters.max_quantity is None else str(filters.max_quantity)
+                    ),
+                    "min_notional": str(filters.min_notional),
+                },
+            )
+            continue
+        quantity = sellable
         client_order_id = intent_id_for(f"flatten:{position.signal_id}")
         order = adapter.create_market_order(position.symbol, "sell", quantity, client_order_id)
         order, is_open = _poll(adapter, order, config, clock=clock, sleep=sleep)
@@ -195,4 +269,5 @@ def flatten(
         closed=tuple(closed),
         timed_out=tuple(timed_out),
         skipped=tuple(skipped),
+        skipped_reasons=tuple(skipped_reasons),
     )

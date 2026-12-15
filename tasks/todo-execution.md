@@ -183,6 +183,11 @@ positions behind the exact phrase.
 - [x] `cancel` refuses an unknown or terminal intent
 - [x] `flatten` requires `FLATTEN NOW`
 - [x] `flatten` only reduces exposure and reports fills
+- [x] `flatten` fetches exchange filters, caps and rounds sells down to the
+      allowed step/max, and skips dust or below-minimum-notional sells with
+      journaled reasons
+- [x] Order quantities reach ccxt as exact decimal strings, never through
+      `float`
 - [x] Every action is journaled before output
 
 **Verification:** `uv run pytest tests/execution/test_flatten.py`
