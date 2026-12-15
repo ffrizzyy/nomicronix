@@ -209,3 +209,57 @@ def test_an_epoch_since_is_rejected(capsys) -> None:
 
     assert code == 1
     assert "YYYY-MM-DD" in capsys.readouterr().err
+
+
+def test_latest_prices_are_resolved_after_the_backfill() -> None:
+    seen: list[str] = []
+    resolved: list[str] = []
+
+    def runner(step: object) -> int:
+        seen.append(step.name)
+        return 0
+
+    def resolver() -> tuple[tuple[str, str], ...]:
+        resolved.append("called")
+        assert seen == ["backfill"]
+        return (("BTC/USDT", "123"),)
+
+    code = paper_cycle.run_cycle(plan(prices=()), runner=runner, price_resolver=resolver)
+
+    assert code == 0
+    assert resolved == ["called"]
+    assert seen == [
+        "backfill",
+        "tick",
+        "scan BTC/USDT",
+        "scan ETH/USDT",
+        "deliver BTC/USDT",
+        "deliver ETH/USDT",
+        "readiness",
+    ]
+
+
+def test_a_failed_backfill_never_resolves_prices() -> None:
+    resolved: list[str] = []
+
+    code = paper_cycle.run_cycle(
+        plan(prices=()),
+        runner=lambda step: 1,
+        price_resolver=lambda: resolved.append("called") or (),  # type: ignore[func-returns-value]
+    )
+
+    assert code == 1
+    assert resolved == []
+
+
+def test_manual_prices_skip_the_resolver() -> None:
+    resolved: list[str] = []
+
+    code = paper_cycle.run_cycle(
+        plan(prices=(("BTC/USDT", "100"),)),
+        runner=lambda step: 0,
+        price_resolver=lambda: resolved.append("called") or (),  # type: ignore[func-returns-value]
+    )
+
+    assert code == 0
+    assert resolved == []

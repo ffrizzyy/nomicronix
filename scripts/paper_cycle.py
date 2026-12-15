@@ -36,7 +36,7 @@ import shlex
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -250,6 +250,27 @@ def execute(steps: Sequence[Step], runner: Callable[[Step], int]) -> int:
     return 0
 
 
+def run_cycle(
+    plan: CyclePlan,
+    *,
+    runner: Callable[[Step], int],
+    price_resolver: Callable[[], tuple[tuple[str, str], ...]],
+) -> int:
+    """Run the cycle, resolving the tick mark only after the backfill succeeds."""
+    if plan.prices:
+        return execute(build_steps(plan), runner)
+    initial_steps = build_steps(plan)
+    code = execute(initial_steps[:1], runner)
+    if code != 0:
+        return code
+    prices = price_resolver()
+    if not prices:
+        print("note: no stored prices yet; the tick step runs from the next cycle")
+        return execute(initial_steps[1:], runner)
+    plan = replace(plan, prices=prices)
+    return execute(build_steps(plan)[1:], runner)
+
+
 def latest_prices(
     market_db: str,
     exchange: str,
@@ -390,11 +411,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not symbols:
             raise ValueError("at least one symbol is required")
         params = tuple(args.param) if args.param else ("fast=20", "slow=50")
-        prices = (
-            _manual_prices(args.price)
-            if args.price
-            else latest_prices(args.market_db, args.exchange, symbols, timeframe.value)
-        )
+        prices = _manual_prices(args.price) if args.price else ()
         plan = CyclePlan(
             symbols=symbols,
             exchange=args.exchange,
@@ -421,9 +438,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
-    if not prices:
-        print("note: no stored prices yet; the tick step runs from the next cycle")
-    return execute(build_steps(plan), _runner(dry_run=args.dry_run, timeout=args.timeout))
+    return run_cycle(
+        plan,
+        runner=_runner(dry_run=args.dry_run, timeout=args.timeout),
+        price_resolver=lambda: latest_prices(
+            args.market_db, args.exchange, symbols, timeframe.value
+        ),
+    )
 
 
 if __name__ == "__main__":
