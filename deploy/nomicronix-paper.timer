@@ -1,0 +1,12 @@
+[Unit]
+Description=Run the Nomicronix paper cycle every hour
+Documentation=https://github.com/ffrizzyy/nomicronix
+
+[Timer]
+OnCalendar=*:01
+Persistent=true
+AccuracySec=1min
+Unit=nomicronix-paper.service
+
+[Install]
+WantedBy=timers.target

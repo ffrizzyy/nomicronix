@@ -1,0 +1,22 @@
+[Unit]
+Description=Nomicronix paper cycle
+Documentation=https://github.com/ffrizzyy/nomicronix
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=nomicronix
+Group=nomicronix
+WorkingDirectory=/opt/nomicronix/app
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/local/bin/uv run --frozen python scripts/paper_cycle.py --timeout 600 --api-url https://data-api.binance.vision/api/v3
+TimeoutStartSec=1200
+Nice=10
+SyslogIdentifier=nomicronix-paper
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/nomicronix
