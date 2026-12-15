@@ -16,6 +16,7 @@ from nomicronix.risk_engine.models import KillSwitch, RiskStatus
 from nomicronix.risk_engine.service import RiskService
 from nomicronix.risk_engine.store import RiskStateStore
 from nomicronix.signal_delivery.readiness import CriterionResult, ReadinessReport
+from nomicronix.signal_delivery.store import DeliveryStore
 from tests.execution.fakes import NOW_MS, FakeAdapter
 
 CRITERIA = (
@@ -292,6 +293,24 @@ def test_a_failing_readiness_record_blocks() -> None:
     assert "failing readiness criteria" in report.render()
 
 
+def test_an_unreadable_readiness_record_blocks_with_the_reason() -> None:
+    report = evaluate_preflight(
+        live_config(),
+        key_present=True,
+        key_hint="***1234",
+        adapter=FakeAdapter(permissions={"read"}),
+        readiness=ready_report(),
+        readiness_error="delivery database missing.sqlite does not exist",
+        now_ms=NOW_MS,
+    )
+
+    assert report.ready is False
+    assert check_status(report, "readiness") == FAIL
+    detail = next(check.detail for check in report.checks if check.name == "readiness")
+    assert "not checked" in detail
+    assert "delivery database missing.sqlite does not exist" in detail
+
+
 def test_missing_credentials_and_adapter_block() -> None:
     report = evaluate_preflight(
         live_config(),
@@ -437,6 +456,11 @@ def seed_risk_db(path: Path, *, engage_kill: bool = False) -> None:
         store.close()
 
 
+def seed_delivery_db(path: Path) -> None:
+    store = DeliveryStore(path)
+    store.close()
+
+
 def test_cli_preflight_is_ready_exit_zero(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
@@ -447,6 +471,7 @@ def test_cli_preflight_is_ready_exit_zero(
     monkeypatch.setenv("NOMICRONIX_BINANCE_API_SECRET", "test-secret")
     monkeypatch.setattr(cli, "evaluate_readiness", lambda *a, **k: ready_report())
     seed_risk_db(tmp_path / "risk.sqlite")
+    seed_delivery_db(tmp_path / "delivery.sqlite")
 
     code = cli.main(
         [
@@ -559,6 +584,7 @@ def test_cli_preflight_reports_a_blocked_paper_record(
         "evaluate_readiness",
         lambda *a, **k: ready_report("closed-trades"),
     )
+    seed_delivery_db(tmp_path / "delivery.sqlite")
 
     code = cli.main(["preflight", *storage(tmp_path), "--config", str(config), "--json"])
 
@@ -568,3 +594,26 @@ def test_cli_preflight_reports_a_blocked_paper_record(
     readiness = next(check for check in payload["checks"] if check["name"] == "readiness")
     assert readiness["status"] == FAIL
     assert "closed paper trades" in readiness["detail"]
+
+
+def test_cli_preflight_missing_delivery_db_fails_closed_without_creating_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    config = tmp_path / "execution.toml"
+    config.write_text(LIVE_CONFIG, encoding="utf-8")
+    install_adapter(monkeypatch)
+    monkeypatch.setenv("NOMICRONIX_BINANCE_API_KEY", "test-key-1234")
+    monkeypatch.setenv("NOMICRONIX_BINANCE_API_SECRET", "test-secret")
+    seed_risk_db(tmp_path / "risk.sqlite")
+    delivery_path = tmp_path / "delivery.sqlite"
+
+    code = cli.main(["preflight", *storage(tmp_path), "--config", str(config), "--json"])
+
+    payload = json.loads(capsys.readouterr().out)
+    assert code == 2
+    assert payload["ready"] is False
+    readiness = next(check for check in payload["checks"] if check["name"] == "readiness")
+    assert readiness["status"] == FAIL
+    assert "not checked" in readiness["detail"]
+    assert "does not exist" in readiness["detail"]
+    assert not delivery_path.exists()

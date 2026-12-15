@@ -281,7 +281,13 @@ def _clock(
     )
 
 
-def _readiness(readiness: ReadinessReport) -> PreflightCheck:
+def _readiness(readiness: ReadinessReport, error: str | None = None) -> PreflightCheck:
+    if error:
+        return PreflightCheck(
+            name="readiness",
+            status=FAIL,
+            detail=f"not checked: {error}",
+        )
     passed = sum(1 for item in readiness.criteria if item.passed)
     total = len(readiness.criteria)
     if readiness.ready:
@@ -348,6 +354,7 @@ def evaluate_preflight(
     risk_status: RiskStatus | None,
     max_mark_age_ms: int | None = None,
     risk_error: str | None = None,
+    readiness_error: str | None = None,
     now_ms: int | None = None,
 ) -> PreflightReport:
     """Run every read-only gate and return one report; never raises for a gate."""
@@ -365,6 +372,6 @@ def evaluate_preflight(
             max_mark_age_ms=max_mark_age_ms,
             error=risk_error,
         ),
-        _readiness(readiness),
+        _readiness(readiness, readiness_error),
     )
     return PreflightReport(checks=checks, readiness=readiness)

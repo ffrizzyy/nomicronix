@@ -219,6 +219,7 @@ def test_submit_is_refused_when_the_paper_record_is_not_ready(
         encoding="utf-8",
     )
     capsys.readouterr()
+    delivery_path = tmp_path / "delivery.sqlite"
 
     code = cli.main(
         [
@@ -229,7 +230,7 @@ def test_submit_is_refused_when_the_paper_record_is_not_ready(
             "PLACE ORDER",
             "--live",
             "--delivery-db",
-            str(tmp_path / "delivery.sqlite"),
+            str(delivery_path),
             *storage(tmp_path),
             "--config",
             str(config),
@@ -238,6 +239,7 @@ def test_submit_is_refused_when_the_paper_record_is_not_ready(
 
     assert code == 2
     assert "readiness gate failed" in capsys.readouterr().err
+    assert not delivery_path.exists()
 
 
 def test_missing_credentials_exit_one(

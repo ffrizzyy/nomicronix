@@ -178,3 +178,41 @@ def test_file_database_uses_wal_and_a_busy_timeout(tmp_path: Path) -> None:
 
     assert str(mode).lower() == "wal"
     assert timeout_ms == 30_000
+
+
+def test_readonly_store_reads_records_without_writing(tmp_path: Path) -> None:
+    path = tmp_path / "delivery.sqlite"
+    store = DeliveryStore(path)
+    record = make_record()
+    trade = make_trade()
+    store.put_delivery(record)
+    store.put_trade(trade)
+    store.close()
+    before = path.read_bytes()
+
+    readonly = DeliveryStore(path, readonly=True)
+    try:
+        assert readonly.all_deliveries() == [record]
+        assert readonly.all_trades() == [trade]
+    finally:
+        readonly.close()
+
+    assert path.read_bytes() == before
+
+
+def test_readonly_store_refuses_a_missing_database_without_creating_it(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "missing" / "delivery.sqlite"
+    with pytest.raises(StoreError, match="does not exist"):
+        DeliveryStore(path, readonly=True)
+    assert not path.exists()
+    assert not path.parent.exists()
+
+
+def test_readonly_store_does_not_initialize_an_empty_database(tmp_path: Path) -> None:
+    path = tmp_path / "delivery.sqlite"
+    path.touch()
+    with pytest.raises(StoreError, match="not initialized"):
+        DeliveryStore(path, readonly=True)
+    assert path.read_bytes() == b""

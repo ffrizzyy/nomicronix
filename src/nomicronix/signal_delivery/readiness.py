@@ -194,6 +194,45 @@ def evaluate_readiness(
     )
 
 
+def unavailable_readiness(reason: str) -> ReadinessReport:
+    """Fail closed when the paper ledger cannot be read at all."""
+
+    criteria = PromotionCriteria()
+    checks = tuple(
+        CriterionResult(
+            key=key,
+            label=label,
+            passed=False,
+            actual=f"unavailable: {reason}",
+            required=required,
+        )
+        for key, label, required in (
+            ("closed-trades", "closed paper trades", f">= {criteria.min_closed_trades}"),
+            ("track-record-days", "track record days", f">= {criteria.min_days}"),
+            ("net-expectancy", "expectancy after costs", "> 0"),
+            (
+                "paper-drawdown",
+                "paper max drawdown",
+                f"<= {float(criteria.max_paper_drawdown_pct) * 100:.2f}%",
+            ),
+            ("delivery-health", "failed or pending deliveries", "0 failed, 0 pending"),
+            ("ledger-integrity", "delivered alerts vs paper trades", "equal"),
+        )
+    )
+    zero = Decimal(0)
+    return ReadinessReport(
+        ready=False,
+        closed_trades=0,
+        track_record_days=zero,
+        gross_pnl=zero,
+        net_pnl=zero,
+        expectancy=zero,
+        max_drawdown_pct=zero,
+        costs=zero,
+        criteria=checks,
+    )
+
+
 def render_readiness(report: ReadinessReport) -> str:
     status = "READY" if report.ready else "NOT READY"
     passed = sum(1 for item in report.criteria if item.passed)

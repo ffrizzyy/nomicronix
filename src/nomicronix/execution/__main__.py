@@ -30,10 +30,12 @@ from nomicronix.risk_engine.models import RiskStatus
 from nomicronix.risk_engine.service import RiskService
 from nomicronix.risk_engine.store import RiskStateStore
 from nomicronix.risk_engine.store import StoreError as RiskStoreError
+from nomicronix.signal_delivery.models import StoreError as DeliveryStoreError
 from nomicronix.signal_delivery.readiness import (
     PromotionCriteria,
     ReadinessReport,
     evaluate_readiness,
+    unavailable_readiness,
 )
 from nomicronix.signal_delivery.store import DeliveryStore
 
@@ -100,19 +102,34 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _load_readiness(args: argparse.Namespace) -> ReadinessReport:
+    """Read the paper ledger without creating, migrating or writing it."""
+
+    delivery = DeliveryStore(args.delivery_db, readonly=True)
+    try:
+        return evaluate_readiness(
+            delivery,
+            PromotionCriteria(),
+            initial_cash=Decimal(args.cash),
+        )
+    finally:
+        delivery.close()
+
+
 def _readiness_checker(args: argparse.Namespace) -> Callable[[], ReadinessReport]:
     """Read the paper record lazily, only if a live submit reaches the gate."""
 
     def check() -> ReadinessReport:
-        delivery = DeliveryStore(args.delivery_db)
         try:
-            return evaluate_readiness(
-                delivery,
-                PromotionCriteria(),
-                initial_cash=Decimal(args.cash),
-            )
-        finally:
-            delivery.close()
+            return _load_readiness(args)
+        except (
+            DeliveryStoreError,
+            OSError,
+            sqlite3.Error,
+            ValueError,
+            ArithmeticError,
+        ) as exc:
+            return unavailable_readiness(str(exc))
 
     return check
 
@@ -335,12 +352,25 @@ def _run_preflight(args: argparse.Namespace) -> int:
     key_present = bool(api_key and secret)
     adapter = make_adapter(config, (api_key, secret) if key_present else None)
     risk_status, risk_error, max_mark_age_ms = _preflight_risk_status(args, now_ms)
+    try:
+        readiness = _load_readiness(args)
+        readiness_error = None
+    except (
+        DeliveryStoreError,
+        OSError,
+        sqlite3.Error,
+        ValueError,
+        ArithmeticError,
+    ) as exc:
+        readiness = unavailable_readiness(str(exc))
+        readiness_error = str(exc)
     report = evaluate_preflight(
         config,
         key_present=key_present,
         key_hint=masked_key(api_key) if key_present else None,
         adapter=adapter,
-        readiness=_readiness_checker(args)(),
+        readiness=readiness,
+        readiness_error=readiness_error,
         risk_status=risk_status,
         max_mark_age_ms=max_mark_age_ms,
         risk_error=risk_error,
