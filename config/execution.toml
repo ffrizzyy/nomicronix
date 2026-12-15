@@ -18,5 +18,3 @@ quantity_step = "0.00001"
 min_quantity = "0.00001"
 min_notional = "10"
 
-[risk]
-require_kill_switch_clear = true

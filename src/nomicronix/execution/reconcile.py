@@ -38,6 +38,8 @@ def _order_mismatch(intent: OrderIntent, order: ExchangeOrder) -> str | None:
         return f"client order id {order.client_order_id} does not match intent {intent.intent_id}"
     if order.symbol != intent.symbol:
         return f"symbol {order.symbol} does not match intent symbol {intent.symbol}"
+    if order.side != intent.side:
+        return f"side {order.side} does not match intent side {intent.side}"
     if order.quantity != intent.quantity:
         return f"quantity {order.quantity} does not match intent quantity {intent.quantity}"
     if intent.exchange_order_id is not None and order.exchange_order_id != intent.exchange_order_id:

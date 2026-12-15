@@ -47,9 +47,7 @@ def test_overrides_load(tmp_path: Path) -> None:
         "require_readiness = false\n"
         'quantity_step = "0.001"\n'
         'min_quantity = "0.01"\n'
-        'min_notional = "20"\n'
-        "[risk]\n"
-        "require_kill_switch_clear = false\n",
+        'min_notional = "20"\n',
     )
     config = load_execution_config(path)
     assert config.dry_run is False
@@ -57,7 +55,6 @@ def test_overrides_load(tmp_path: Path) -> None:
     assert config.stage == "approved"
     assert config.max_slippage_bps == 25
     assert config.require_readiness is False
-    assert config.require_kill_switch_clear is False
     assert config.quantity_step == Decimal("0.001")
 
 
@@ -97,7 +94,7 @@ def test_instrument_uses_the_configured_rules() -> None:
         '[execution]\ndry_run = "yes"\n',
         "[execution]\nmax_intent_age_ms = true\n",
         '[execution]\nmax_intent_age_ms = "5"\n',
-        '[risk]\nrequire_kill_switch_clear = "yes"\n',
+        "[risk]\nrequire_kill_switch_clear = true\n",
         "[risk]\nother = true\n",
     ],
 )

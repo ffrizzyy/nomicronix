@@ -280,6 +280,31 @@ def test_a_reporter_refuses_an_order_for_another_intent() -> None:
         harness.close()
 
 
+def test_a_reporter_refuses_an_order_with_the_wrong_side() -> None:
+    from nomicronix.execution.fills import FillReporter
+
+    harness, _, intent = awaiting()
+    try:
+        reporter = FillReporter(harness.risk, harness.store)
+        with pytest.raises(ExchangeError) as caught:
+            reporter.apply(
+                intent,
+                make_order(
+                    client_order_id=intent.intent_id,
+                    side="sell",
+                    status=OrderStatus.CLOSED,
+                    filled_quantity="1",
+                    average_price="100",
+                    raw_status="FILLED",
+                ),
+                now_ms=NOW_MS,
+            )
+        assert caught.value.code == "wrong_order"
+        assert harness.risk.positions() == ()
+    finally:
+        harness.close()
+
+
 def test_a_reporter_refuses_a_regressed_fill() -> None:
     from nomicronix.execution.fills import FillReporter
 

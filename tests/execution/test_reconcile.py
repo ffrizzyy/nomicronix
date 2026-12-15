@@ -259,6 +259,7 @@ def test_a_terminal_canceled_snapshot_expires_the_remainder() -> None:
     "overrides",
     [
         {"symbol": "ETH/USDT"},
+        {"side": "sell"},
         {"client_order_id": "nx-other"},
         {"quantity": "2"},
     ],

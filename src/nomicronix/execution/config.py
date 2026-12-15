@@ -31,7 +31,6 @@ _EXECUTION_KEYS = frozenset(
         "min_notional",
     }
 )
-_RISK_KEYS = frozenset({"require_kill_switch_clear"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,7 +48,6 @@ class ExecutionConfig:
     poll_interval_ms: int = 1_000
     max_clock_skew_ms: int = 2_000
     require_readiness: bool = True
-    require_kill_switch_clear: bool = True
     quantity_step: Decimal = Decimal("0.00001")
     min_quantity: Decimal = Decimal("0.00001")
     min_notional: Decimal = Decimal("10")
@@ -138,7 +136,7 @@ def load_execution_config(path: str | Path | None = None) -> ExecutionConfig:
     except tomllib.TOMLDecodeError as exc:
         raise ConfigError(f"invalid TOML in {config_path}: {exc}") from exc
 
-    unknown_tables = set(data) - {"execution", "risk"}
+    unknown_tables = set(data) - {"execution"}
     if unknown_tables:
         raise ConfigError(f"unknown config tables: {sorted(unknown_tables)}")
 
@@ -146,11 +144,6 @@ def load_execution_config(path: str | Path | None = None) -> ExecutionConfig:
     if not isinstance(section, dict):
         raise ConfigError("config must contain an [execution] table")
     _reject_unknown(section, _EXECUTION_KEYS, "execution")
-
-    risk = data.get("risk", {})
-    if not isinstance(risk, dict):
-        raise ConfigError("[risk] must be a table")
-    _reject_unknown(risk, _RISK_KEYS, "risk")
 
     default = ExecutionConfig()
     try:
@@ -166,9 +159,6 @@ def load_execution_config(path: str | Path | None = None) -> ExecutionConfig:
             poll_interval_ms=_int(section, "poll_interval_ms", default.poll_interval_ms),
             max_clock_skew_ms=_int(section, "max_clock_skew_ms", default.max_clock_skew_ms),
             require_readiness=_bool(section, "require_readiness", default.require_readiness),
-            require_kill_switch_clear=_bool(
-                risk, "require_kill_switch_clear", default.require_kill_switch_clear
-            ),
             quantity_step=_decimal(section, "quantity_step", default.quantity_step),
             min_quantity=_decimal(section, "min_quantity", default.min_quantity),
             min_notional=_decimal(section, "min_notional", default.min_notional),

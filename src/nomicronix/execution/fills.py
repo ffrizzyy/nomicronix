@@ -60,6 +60,11 @@ class FillReporter:
             raise ExchangeError("exchange order does not belong to this intent", code="wrong_order")
         if order.symbol != intent.symbol:
             raise ExchangeError("exchange order symbol mismatch", code="wrong_order")
+        if order.side != intent.side:
+            raise ExchangeError(
+                f"exchange order side {order.side!r} does not match intent side {intent.side!r}",
+                code="wrong_order",
+            )
         if order.quantity > intent.quantity:
             raise ExchangeError(
                 "exchange order quantity exceeds the approved quantity",
