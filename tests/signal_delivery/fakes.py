@@ -156,6 +156,7 @@ class Harness:
     risk: RiskService
     clock: FakeClock
     sinks: tuple[FakeSink, ...]
+    sleep_calls: list[float]
 
     def close(self) -> None:
         self.delivery_store.close()
@@ -179,12 +180,14 @@ def build_harness(
         initial_cash=Decimal("1000"),
         clock=active_clock,
     )
+    sleep_calls: list[float] = []
     service = DeliveryService(
         risk,
         delivery_store,
         list(sink_list),
         InstrumentRules(),
         clock=active_clock,
+        sleep=lambda seconds: sleep_calls.append(seconds),
     )
     return Harness(
         service=service,
@@ -193,4 +196,5 @@ def build_harness(
         risk=risk,
         clock=active_clock,
         sinks=sink_list,
+        sleep_calls=sleep_calls,
     )

@@ -12,7 +12,7 @@ practice). Module id: `signal-delivery`. Task list:
 | Risk timing | Signal candle close, so replay is deterministic |
 | Rejected signals | Recorded in the outbox, never sent as trade alerts |
 | Duplicate handling | Outbox keyed by signal id; delivered and rejected rows are skipped |
-| Retry behaviour | Pending and failed rows resend the stored payload without re-checking |
+| Retry behaviour | Pending and failed rows resend the stored payload without re-checking; `retry` retries them with bounded exponential backoff |
 | Paper fills | Full, fee-free, at entry; stops before targets |
 | Gap handling on a stop | Close at the worse of stop and mark price |
 | Credentials | Environment variables only, never persisted or printed |
@@ -60,12 +60,13 @@ Arrow direction is the build order. Tests mirror it.
 - Checkpoint: idempotent delivery rows, append-only JSONL, credential errors.
 
 ### Phase 3: delivery service
-- Signal-file loader, risk gate, open fills, retry path, `tick`, report.
+- Signal-file loader, risk gate, open fills, retry path, bounded outbox retry
+  with exponential backoff, `tick`, report.
 - Checkpoint: approved/rejected/duplicate/retry tests; stop and target closes;
   report totals.
 
 ### Phase 4: CLI and repository integration
-- `deliver`, `tick`, `report`; TOML defaults; docs, example, README, SPEC
+- `deliver`, `retry`, `tick`, `report`; TOML defaults; docs, example, README, SPEC
   status, full quality sweep.
 - Checkpoint: CLI exit codes, byte-stable JSONL, 90% module coverage.
 

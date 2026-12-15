@@ -22,6 +22,8 @@ The module answers two questions:
   stays open until `tick` closes it at the stop or the target.
 - **`DeliveryRecord`:** one outbox row per signal id with status `pending`,
   `delivered`, `rejected` or `failed`, the stored payload and any error text.
+- **`RetryOutcome`:** one retried row's terminal result (`delivered` or
+  `failed`), attempt count and optional error.
 - **Sink:** a tiny object with `name` and `send(notification)`.
 
 Prices and money are `Decimal`; times are UTC epoch milliseconds. Confidence is
@@ -40,6 +42,9 @@ export NOMICRONIX_TELEGRAM_BOT_TOKEN=...
 export NOMICRONIX_TELEGRAM_CHAT_ID=...
 uv run python -m nomicronix.signal_delivery deliver \
     --signals results/btc-signals.json --sink telegram
+
+# Retry pending or failed outbox rows with bounded exponential backoff
+uv run python -m nomicronix.signal_delivery retry --max-attempts 3 --backoff-ms 1000
 
 # Mark open paper trades against fresh prices
 uv run python -m nomicronix.signal_delivery tick \
@@ -66,15 +71,17 @@ uv run python -m nomicronix.signal_delivery readiness
 | `--prices` | JSON object of symbol to price for `tick` |
 | `--price SYMBOL=PRICE` | Repeatable tick mark |
 | `--at` | UTC epoch milliseconds for `tick`; default now |
+| `--max-attempts` | Attempts per pending/failed row for `retry`; default `3` |
+| `--backoff-ms` | Base backoff for `retry` between failed attempts; default `1000` |
 | `--json` | Machine-readable output for `readiness` |
 
 Exit codes:
 
 | Code | Meaning |
 |---|---|
-| `0` | Command completed, including zero delivered or zero closed trades |
-| `1` | Invalid input, config, signal file, store or price map |
-| `2` | A configured sink failed, or `readiness` criteria are not met |
+| `0` | Command completed, including zero delivered, closed trades or retried rows |
+| `1` | Invalid input, config, signal file, store, price map or retry arguments |
+| `2` | A configured sink failed, `retry` left a row failed, or `readiness` criteria are not met |
 
 A rejected signal does not make `deliver` exit nonzero. Risk did its job, and
 the rejection is recorded in the outbox.
@@ -113,6 +120,18 @@ Only then is the missing paper trade or `pending` outbox row recreated and sent.
 Any inconsistency raises a store error and fails closed. A crash during `tick`
 after the risk close but before the paper trade close similarly replays safely
 through the exit fill key.
+
+### Bounded retries
+
+`retry` (or `DeliveryService.retry_outbox(max_attempts=3, backoff_ms=1000)`)
+scans `pending` and `failed` outbox rows in store order and resends each stored
+payload without re-checking risk. A failed attempt sleeps
+`backoff_ms * 2^(attempt-1)` before the next attempt, up to `max_attempts` per
+row; one row failing never stops later rows. `delivered` and `rejected` rows are
+skipped. After exhaustion the row stays `failed` with its last error and the CLI
+exits `2`. `max_attempts` must be positive and `backoff_ms` must not be
+negative. There is no background retry daemon: an owner or scheduler invokes
+`retry`.
 
 ## Paper tracking
 
@@ -282,7 +301,7 @@ open paper trades.
 
 ## Persistence
 
-One SQLite database at `data/delivery.sqlite` (WAL):
+One SQLite database at `data/delivery.sqlite` (WAL and a 30-second busy timeout):
 
 - `deliveries`: signal id (primary key), status, payload JSON, recorded time and
   error. One row per consumed signal, including rejected ones.
@@ -334,9 +353,10 @@ without a `[promotion]` table uses the readiness defaults above.
 - Paper fills are full, fee-free and at the planned price. Real execution adds
   fees, slippage and partial fills.
 - One position per symbol, inherited from `risk-engine`; no pyramiding.
-- No built-in scheduler, retry daemon or rate-limit handling. `tick` is
-  owner-invoked; [`../scripts/paper_cycle.py`](../scripts/paper_cycle.py) runs one
-  cycle and the scheduler stays external.
+- No built-in scheduler, background retry daemon or rate-limit handling. `tick`
+  and `retry` are owner-invoked; retries are bounded per invocation.
+  [`../scripts/paper_cycle.py`](../scripts/paper_cycle.py) runs one cycle and the
+  scheduler stays external.
 - Telegram is the only remote sink. Email and webhooks are future work.
 - The promotion gate is a minimum bar, not proof of edge. Passing it only means
   the paper process was exercised without losing money after assumed costs.
@@ -363,7 +383,7 @@ The module has no network tests and must never contact an exchange.
 | Risk timing | Signal candle close, so replay is deterministic |
 | Rejected signals | Recorded in the outbox, never sent as trade alerts |
 | Duplicate handling | Outbox keyed by signal id; delivered and rejected rows are skipped |
-| Retry behaviour | Pending and failed rows resend the stored payload without re-checking |
+| Retry behaviour | Pending and failed rows resend the stored payload without re-checking; `retry` retries them with bounded exponential backoff |
 | Paper fills | Full, fee-free, at entry; stops before targets |
 | Gap handling on a stop | Close at the worse of stop and mark price |
 | Credentials | Environment variables only, never persisted or printed |

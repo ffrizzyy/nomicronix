@@ -493,3 +493,118 @@ def test_readiness_with_a_bad_promotion_config_returns_one(
 
     assert main(["readiness", *storage(tmp_path), "--config", str(config)]) == 1
     assert "error:" in capsys.readouterr().err
+
+
+def test_retry_resends_a_failed_outbox_row(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    signal = make_candidate()
+    signals = write_signals(tmp_path / "signals.json", [signal])
+    directory = tmp_path / "a-directory"
+    directory.mkdir()
+    assert (
+        main(
+            [
+                "deliver",
+                "--signals",
+                str(signals),
+                *storage(tmp_path),
+                "--sink",
+                "jsonl",
+                "--jsonl",
+                str(directory),
+            ]
+        )
+        == 2
+    )
+    capsys.readouterr()
+
+    jsonl = tmp_path / "deliveries.jsonl"
+    assert (
+        main(
+            [
+                "retry",
+                *storage(tmp_path),
+                "--sink",
+                "jsonl",
+                "--jsonl",
+                str(jsonl),
+                "--max-attempts",
+                "2",
+                "--backoff-ms",
+                "0",
+            ]
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "delivered: sma-cross" in out
+    assert "after 1 attempt(s)" in out
+    assert "retried rows 1 | delivered 1 | failed 0" in out
+    assert "outbox: 1 total | delivered 1" in out
+    assert jsonl.read_text(encoding="utf-8").count("\n") == 1
+
+
+def test_retry_exhausted_failures_exit_two(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    signal = make_candidate()
+    signals = write_signals(tmp_path / "signals.json", [signal])
+    directory = tmp_path / "a-directory"
+    directory.mkdir()
+    assert (
+        main(
+            [
+                "deliver",
+                "--signals",
+                str(signals),
+                *storage(tmp_path),
+                "--sink",
+                "jsonl",
+                "--jsonl",
+                str(directory),
+            ]
+        )
+        == 2
+    )
+    capsys.readouterr()
+
+    assert (
+        main(
+            [
+                "retry",
+                *storage(tmp_path),
+                "--sink",
+                "jsonl",
+                "--jsonl",
+                str(directory),
+                "--max-attempts",
+                "2",
+                "--backoff-ms",
+                "0",
+            ]
+        )
+        == 2
+    )
+    out = capsys.readouterr().out
+    assert "failed: sma-cross" in out
+    assert "after 2 attempt(s)" in out
+    assert "retried rows 1 | delivered 0 | failed 1" in out
+    assert "failed 1" in out
+
+
+def test_retry_with_an_empty_outbox_exits_zero(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["retry", *storage(tmp_path), "--sink", "console"]) == 0
+    out = capsys.readouterr().out
+    assert "retried rows 0 | delivered 0 | failed 0" in out
+    assert "outbox: 0 total" in out
+
+
+@pytest.mark.parametrize("extra", [["--max-attempts", "0"], ["--backoff-ms", "-1"]])
+def test_retry_bad_attempt_arguments_return_one(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], extra: list[str]
+) -> None:
+    assert main(["retry", *storage(tmp_path), "--sink", "console", *extra]) == 1
+    assert "error:" in capsys.readouterr().err

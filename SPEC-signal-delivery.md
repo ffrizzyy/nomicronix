@@ -35,7 +35,8 @@ the same approval path instead of paper-filling it.
   `console` (stdout), `jsonl` (append-only file) and `telegram` (optional,
   environment credentials).
 - Skip a signal id that was already delivered; retry a `pending` or `failed`
-  outbox row without re-checking risk.
+  outbox row without re-checking risk, including a bounded exponential-backoff
+  `retry` command.
 - Paper-track approved signals: open at entry, close at stop or target on
   `tick`, and report realized P&L.
 - Deterministic text and JSON. No wall clock in a notification; the signal's
@@ -81,6 +82,9 @@ is the only `float`.
 **`DeliveryRecord`** — outbox and audit row: signal id, status (`pending`,
 `delivered`, `rejected`, `failed`), notification payload and error text.
 
+**`RetryOutcome`** — result of retrying one outbox row: signal id, terminal
+status (`delivered` or `failed`), attempt count and optional error.
+
 ## Delivery flow
 
 For each signal in file order:
@@ -107,6 +111,17 @@ full risk position, and any existing paper trade must match; the missing trade
 or outbox row is recreated and sent. Inconsistent stored state fails closed with
 a store error. Open and exit fills use deterministic keys, so a `tick` crash
 after the risk close and before the trade close also replays safely.
+
+### Bounded outbox retries
+
+`retry` / `DeliveryService.retry_outbox(max_attempts=3, backoff_ms=1000)` scans
+`pending` and `failed` outbox rows in store order and resends each stored payload
+without re-checking risk. A failed attempt sleeps
+`backoff_ms * 2^(attempt-1)` before the next attempt, capped at `max_attempts`
+per row; one row failing never stops later rows. `delivered` and `rejected` rows
+are skipped. After exhaustion the row stays `failed` with its last error and the
+CLI exits `2`. `max_attempts` must be positive and `backoff_ms` non-negative.
+There is no background daemon; an owner or scheduler invokes `retry`.
 
 ## Paper tracking
 
@@ -157,6 +172,9 @@ export NOMICRONIX_TELEGRAM_CHAT_ID=...
 uv run python -m nomicronix.signal_delivery deliver \
     --signals results/btc-signals.json --sink telegram
 
+# Retry pending or failed outbox rows with bounded exponential backoff
+uv run python -m nomicronix.signal_delivery retry --max-attempts 3 --backoff-ms 1000
+
 # Mark open paper trades against fresh prices
 uv run python -m nomicronix.signal_delivery tick \
     --price BTC/USDT=94.50 --at 1735779900000
@@ -179,14 +197,16 @@ uv run python -m nomicronix.signal_delivery readiness
 - `--sink` is repeatable and overrides the config list.
 - `tick` accepts `--prices FILE` (JSON object of symbol to price) or repeated
   `--price SYMBOL=PRICE`. `--at` defaults to the current UTC time.
+- `retry` accepts `--max-attempts` (default 3, attempts per pending/failed row)
+  and `--backoff-ms` (default 1000, base exponential backoff).
 
 Exit codes:
 
 | Code | Meaning |
 |---|---|
-| `0` | Command completed, including zero delivered or zero closed trades |
-| `1` | Invalid input, config, signal file, store or price map |
-| `2` | A configured sink failed to send, or `readiness` criteria are not met |
+| `0` | Command completed, including zero delivered, closed trades or retried rows |
+| `1` | Invalid input, config, signal file, store, price map or retry arguments |
+| `2` | A configured sink failed to send, `retry` left a row failed, or `readiness` criteria are not met |
 
 Rejected signals do not make `deliver` exit nonzero; risk did its job.
 
@@ -228,7 +248,7 @@ proof of edge; passing it authorizes building `execution`, not trading.
 
 ## Persistence
 
-One SQLite database at `data/delivery.sqlite`:
+One SQLite database at `data/delivery.sqlite` (WAL and a 30-second busy timeout):
 
 - `deliveries`: one row per signal id with status, payload JSON, error and
   record time. Primary key `signal_id`.
@@ -259,7 +279,8 @@ and the decision journal. Delivery never writes those tables directly; it calls
 - Paper fills are full, fee-free and at the planned price. Real execution will
   add fees, slippage and partial fills.
 - One position per symbol, inherited from `risk-engine`; no pyramiding.
-- No scheduler, retry daemon or rate-limit handling. `tick` is owner-invoked.
+- No scheduler, background retry daemon or rate-limit handling. `tick` and
+  `retry` are owner-invoked; retries are bounded per invocation.
 - Telegram is the only remote sink. Email and webhooks are future work.
 - The promotion gate is a minimum bar, not proof of edge.
 - Signals are research inputs and paper trades are not evidence of future
@@ -273,7 +294,7 @@ and the decision journal. Delivery never writes those tables directly; it calls
 | Risk timing | Signal candle close, so replay is deterministic |
 | Rejected signals | Recorded in the outbox, never sent as trade alerts |
 | Duplicate handling | Outbox keyed by signal id; delivered and rejected rows are skipped |
-| Retry behaviour | Pending and failed rows resend the stored payload without re-checking |
+| Retry behaviour | Pending and failed rows resend the stored payload without re-checking; `retry` retries them with bounded exponential backoff |
 | Paper fills | Full, fee-free, at entry; stops before targets |
 | Gap handling on a stop | Close at the worse of stop and mark price |
 | Credentials | Environment variables only, never persisted or printed |

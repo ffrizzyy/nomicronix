@@ -7,6 +7,7 @@ from nomicronix.signal_delivery.models import (
     DeliveryAction,
     DeliveryError,
     DeliveryStatus,
+    Notification,
 )
 from tests.signal_delivery.fakes import Harness, make_candidate
 
@@ -367,3 +368,137 @@ def test_tick_replay_after_a_crash_before_closing_the_trade_is_safe(
     assert len(result.closed) == 1
     assert result.closed[0].exit_reason == "target"
     assert len(harness.risk.positions()) == 0
+
+
+class _FlakySink:
+    def __init__(self, outcomes: list[bool]) -> None:
+        self.name = "flaky"
+        self.outcomes = outcomes
+        self.sent: list[object] = []
+
+    def send(self, notification: object) -> None:
+        if not self.outcomes.pop(0):
+            raise DeliveryError("temporary outage")
+        self.sent.append(notification)
+
+
+def test_retry_outbox_recovers_after_a_transient_sink_failure() -> None:
+    from tests.signal_delivery.fakes import build_harness
+
+    sink = _FlakySink([False, False, True])
+    harness = build_harness(sinks=(sink,))  # type: ignore[arg-type]
+    try:
+        signal = make_candidate()
+        with pytest.raises(DeliveryError, match="temporary outage"):
+            harness.service.deliver(signal)
+        assert harness.delivery_store.get_delivery(signal.signal_id).status is DeliveryStatus.FAILED
+
+        outcomes = harness.service.retry_outbox(max_attempts=3, backoff_ms=500)
+
+        assert len(outcomes) == 1
+        assert outcomes[0].signal_id == signal.signal_id
+        assert outcomes[0].status is DeliveryStatus.DELIVERED
+        assert outcomes[0].attempts == 2
+        assert outcomes[0].error is None
+        assert harness.sleep_calls == [0.5]
+        assert len(sink.sent) == 1
+        delivery = harness.delivery_store.get_delivery(signal.signal_id)
+        assert delivery is not None
+        assert delivery.status is DeliveryStatus.DELIVERED
+    finally:
+        harness.close()
+
+
+def test_retry_outbox_is_bounded_and_uses_exponential_backoff(harness: Harness) -> None:
+    signal = make_candidate()
+    harness.sinks[0].fail = True
+    with pytest.raises(DeliveryError, match="fake sink failed"):
+        harness.service.deliver(signal)
+    harness.sleep_calls.clear()
+
+    outcomes = harness.service.retry_outbox(max_attempts=3, backoff_ms=100)
+
+    assert len(outcomes) == 1
+    assert outcomes[0].status is DeliveryStatus.FAILED
+    assert outcomes[0].attempts == 3
+    assert outcomes[0].error == "fake sink failed"
+    assert harness.sleep_calls == [0.1, 0.2]
+    assert harness.sinks[0].sent == []
+    delivery = harness.delivery_store.get_delivery(signal.signal_id)
+    assert delivery is not None
+    assert delivery.status is DeliveryStatus.FAILED
+
+
+def test_retry_outbox_skips_terminal_rows_and_keeps_going_after_a_failure(
+    harness: Harness,
+) -> None:
+    from dataclasses import replace
+
+    from nomicronix.signal_delivery.models import DeliveryRecord
+    from nomicronix.signal_delivery.render import render_json
+    from tests.signal_delivery.fakes import make_notification
+
+    class _SelectiveSink:
+        name = "selective"
+
+        def __init__(self) -> None:
+            self.sent: list[object] = []
+
+        def send(self, notification: Notification) -> None:
+            if notification.signal_id == "sig-fail":
+                raise DeliveryError("still down")
+            self.sent.append(notification)
+
+    signal = make_candidate()
+    harness.service.deliver(signal)
+    rejected_signal = make_candidate(1, symbol="ETH/USDT", stop="97", target="103")
+    harness.service.deliver(rejected_signal)
+    notification = make_notification()
+    for signal_id, status, at_ms in (
+        ("sig-fail", DeliveryStatus.PENDING, 1),
+        ("sig-ok", DeliveryStatus.PENDING, 2),
+    ):
+        harness.delivery_store.put_delivery(
+            DeliveryRecord(
+                signal_id=signal_id,
+                status=status,
+                payload_json=render_json(replace(notification, signal_id=signal_id)),
+                recorded_at_ms=at_ms,
+            )
+        )
+    selective = _SelectiveSink()
+    from nomicronix.signal_delivery.models import InstrumentRules
+    from nomicronix.signal_delivery.service import DeliveryService
+
+    service = DeliveryService(
+        harness.risk,
+        harness.delivery_store,
+        [selective],
+        InstrumentRules(),
+        clock=harness.clock,
+        sleep=lambda seconds: harness.sleep_calls.append(seconds),
+    )
+    harness.sleep_calls.clear()
+
+    outcomes = service.retry_outbox(max_attempts=2, backoff_ms=0)
+
+    by_signal = {outcome.signal_id: outcome for outcome in outcomes}
+    assert set(by_signal) == {"sig-fail", "sig-ok"}
+    assert by_signal["sig-fail"].status is DeliveryStatus.FAILED
+    assert by_signal["sig-fail"].attempts == 2
+    assert by_signal["sig-ok"].status is DeliveryStatus.DELIVERED
+    assert by_signal["sig-ok"].attempts == 1
+    assert harness.sleep_calls == []
+    assert len(selective.sent) == 1
+    assert harness.delivery_store.get_delivery(signal.signal_id).status is DeliveryStatus.DELIVERED
+    assert (
+        harness.delivery_store.get_delivery(rejected_signal.signal_id).status
+        is DeliveryStatus.REJECTED
+    )
+
+
+def test_retry_outbox_rejects_invalid_parameters(harness: Harness) -> None:
+    with pytest.raises(ValueError, match="max_attempts"):
+        harness.service.retry_outbox(max_attempts=0)
+    with pytest.raises(ValueError, match="backoff_ms"):
+        harness.service.retry_outbox(backoff_ms=-1)

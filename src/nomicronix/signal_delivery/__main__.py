@@ -26,6 +26,7 @@ from nomicronix.signal_delivery.models import (
     DeliveryAction,
     DeliveryError,
     DeliveryOutcome,
+    DeliveryStatus,
     InstrumentRules,
     SignalFileError,
     StoreError,
@@ -51,6 +52,17 @@ def _add_storage(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--config", default=None, help="TOML delivery defaults")
 
 
+def _add_sink_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--sink",
+        action="append",
+        choices=["console", "jsonl", "telegram"],
+        default=None,
+        help="repeatable; overrides the config list",
+    )
+    parser.add_argument("--jsonl", default=None, help="JSONL output path")
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m nomicronix.signal_delivery")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -58,17 +70,16 @@ def _build_parser() -> argparse.ArgumentParser:
     deliver = commands.add_parser("deliver", help="risk-check and deliver a signal file")
     _add_storage(deliver)
     deliver.add_argument("--signals", required=True, help="strategy-engine result JSON")
-    deliver.add_argument(
-        "--sink",
-        action="append",
-        choices=["console", "jsonl", "telegram"],
-        default=None,
-        help="repeatable; overrides the config list",
-    )
-    deliver.add_argument("--jsonl", default=None, help="JSONL output path")
+    _add_sink_options(deliver)
     deliver.add_argument("--quantity-step", default=None)
     deliver.add_argument("--min-quantity", default=None)
     deliver.add_argument("--min-notional", default=None)
+
+    retry = commands.add_parser("retry", help="retry pending or failed outbox rows")
+    _add_storage(retry)
+    _add_sink_options(retry)
+    retry.add_argument("--max-attempts", type=int, default=3, help="attempts per outbox row")
+    retry.add_argument("--backoff-ms", type=int, default=1000, help="base exponential backoff")
 
     tick = commands.add_parser("tick", help="mark open paper trades")
     _add_storage(tick)
@@ -204,6 +215,48 @@ def _run_deliver(args: argparse.Namespace) -> int:
         risk_store.close()
 
 
+def _run_retry(args: argparse.Namespace) -> int:
+    if args.max_attempts < 1:
+        raise ConfigError("--max-attempts must be positive")
+    if args.backoff_ms < 0:
+        raise ConfigError("--backoff-ms must not be negative")
+    defaults = load_delivery_defaults(args.config)
+    names = tuple(args.sink) if args.sink else defaults.sinks
+    sinks = _build_sinks(names, defaults, args.jsonl)
+    risk_store = RiskStateStore(args.risk_db)
+    delivery_store = DeliveryStore(args.delivery_db)
+    try:
+        risk = RiskService(
+            risk_store,
+            load_limits(args.risk_config),
+            initial_cash=Decimal(args.cash),
+        )
+        service = DeliveryService(risk, delivery_store, sinks, InstrumentRules())
+        outcomes = service.retry_outbox(
+            max_attempts=args.max_attempts,
+            backoff_ms=args.backoff_ms,
+        )
+        for outcome in outcomes:
+            line = (
+                f"{outcome.status.value}: {outcome.signal_id} after {outcome.attempts} attempt(s)"
+            )
+            if outcome.error:
+                line += f" ({outcome.error})"
+            print(line)
+        delivered = sum(1 for item in outcomes if item.status is DeliveryStatus.DELIVERED)
+        failed = len(outcomes) - delivered
+        print(f"retried rows {len(outcomes)} | delivered {delivered} | failed {failed}")
+        totals = delivery_store.delivery_totals()
+        print(
+            f"outbox: {totals.total} total | delivered {totals.delivered} | "
+            f"rejected {totals.rejected} | pending {totals.pending} | failed {totals.failed}"
+        )
+        return 2 if failed else 0
+    finally:
+        delivery_store.close()
+        risk_store.close()
+
+
 def _run_tick(args: argparse.Namespace) -> int:
     prices = _price_map(args.prices, args.price)
     now_ms = None if args.at is None else int(args.at)
@@ -269,6 +322,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.command == "deliver":
             return _run_deliver(args)
+        if args.command == "retry":
+            return _run_retry(args)
         if args.command == "tick":
             return _run_tick(args)
         if args.command == "readiness":

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Callable, Mapping, Sequence
 from decimal import Decimal
 from pathlib import Path
@@ -26,6 +27,7 @@ from nomicronix.signal_delivery.models import (
     InstrumentRules,
     Notification,
     PaperTrade,
+    RetryOutcome,
     StoreError,
     TickResult,
 )
@@ -50,6 +52,7 @@ class DeliveryService:
         instrument_rules: InstrumentRules,
         *,
         clock: Callable[[], int] = utc_now_ms,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         if not sinks:
             raise ValueError("at least one sink is required")
@@ -58,6 +61,7 @@ class DeliveryService:
         self._sinks = tuple(sinks)
         self._instrument_rules = instrument_rules
         self._clock = clock
+        self._sleep = sleep
 
     def _notification(self, signal: SignalCandidate, decision: RiskDecision) -> Notification:
         return Notification(
@@ -276,6 +280,48 @@ class DeliveryService:
 
     def deliver_file(self, path: str | Path) -> list[DeliveryOutcome]:
         return [self.deliver(signal) for signal in load_signals(path)]
+
+    def retry_outbox(
+        self, *, max_attempts: int = 3, backoff_ms: int = 1000
+    ) -> tuple[RetryOutcome, ...]:
+        """Retry pending or failed outbox rows with bounded exponential backoff."""
+        if max_attempts < 1:
+            raise ValueError("max_attempts must be positive")
+        if backoff_ms < 0:
+            raise ValueError("backoff_ms must not be negative")
+        outcomes: list[RetryOutcome] = []
+        for record in self._store.all_deliveries():
+            if record.status not in {DeliveryStatus.PENDING, DeliveryStatus.FAILED}:
+                continue
+            attempts = 0
+            while attempts < max_attempts:
+                attempts += 1
+                try:
+                    sent = self._send(record, DeliveryAction.RETRIED)
+                except DeliveryError as exc:
+                    if attempts >= max_attempts:
+                        outcomes.append(
+                            RetryOutcome(
+                                signal_id=record.signal_id,
+                                status=DeliveryStatus.FAILED,
+                                attempts=attempts,
+                                error=str(exc),
+                            )
+                        )
+                        break
+                    delay_ms = backoff_ms * (2 ** (attempts - 1))
+                    if delay_ms:
+                        self._sleep(delay_ms / 1000)
+                    continue
+                outcomes.append(
+                    RetryOutcome(
+                        signal_id=sent.record.signal_id,
+                        status=sent.record.status,
+                        attempts=attempts,
+                    )
+                )
+                break
+        return tuple(outcomes)
 
     def tick(self, prices: Mapping[str, Decimal], *, now_ms: int | None = None) -> TickResult:
         if not prices:

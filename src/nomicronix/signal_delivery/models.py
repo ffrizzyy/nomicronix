@@ -199,6 +199,24 @@ class DeliveryTotals:
 
 
 @dataclass(frozen=True, slots=True)
+class RetryOutcome:
+    """Result of bounded retries for one pending or failed outbox row."""
+
+    signal_id: str
+    status: DeliveryStatus
+    attempts: int
+    error: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.signal_id.strip():
+            raise ValueError("signal_id must not be empty")
+        if self.attempts < 1:
+            raise ValueError("attempts must be positive")
+        if self.status not in {DeliveryStatus.DELIVERED, DeliveryStatus.FAILED}:
+            raise ValueError("a retry outcome is delivered or failed")
+
+
+@dataclass(frozen=True, slots=True)
 class TickResult:
     closed: tuple[PaperTrade, ...]
     still_open: tuple[PaperTrade, ...]

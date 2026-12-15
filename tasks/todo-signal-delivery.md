@@ -73,6 +73,7 @@ open a paper trade on approval and persist the outbox.
 - [x] Approved signals open exactly one full paper position
 - [x] Re-running the same file does not duplicate delivery or trades
 - [x] A pending/failed row resends without re-checking risk
+- [x] Pending/failed rows retry with bounded attempts and exponential backoff
 
 **Verification:** `uv run pytest tests/signal_delivery/test_service.py`
 
@@ -105,12 +106,14 @@ report delivery/paper totals.
 
 ## Task 6: CLI and configuration
 
-**Description:** Add `deliver`, `tick` and `report`, TOML defaults and exit
-codes.
+**Description:** Add `deliver`, `retry`, `tick` and `report`, TOML defaults and
+exit codes.
 
 **Acceptance criteria:**
 - [x] `deliver` exits `0` for an all-rejected file
 - [x] A sink failure exits `2` and leaves the row retryable
+- [x] `retry` exits `0` when every row delivers (or none exist) and `2` when a
+      row remains failed
 - [x] `tick` accepts a file or repeated `--price`
 - [x] Flags override `config/delivery.toml`
 
