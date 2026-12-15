@@ -123,6 +123,12 @@ These are the reason the module exists. Each is enforced, not documented away.
     report from the paper ledger. `require_readiness` defaults to `true`; a
     missing checker fails closed. An already submitted order can still be
     resumed and polled if readiness later drops.
+12. **Preflight is read-only and fail-closed.** It reports switches, credentials,
+    spot mode, permissions, IP restriction, clock skew, readiness and risk status
+    in one run. Risk status is read through a read-only database connection and
+    requires `trading_allowed` (kill switch clear, fresh mark, loss limits
+    satisfied). A missing or uninitialized risk database, or a stale mark,
+    blocks READY and is never created or written by preflight.
 
 ## Order flow
 
@@ -243,6 +249,9 @@ class ExchangeAdapter(Protocol):
   `PRICE_FILTER` and `NOTIONAL` into `SymbolFilters`. A missing market or
   unusable filter fails closed (`unknown_symbol` / `bad_market_filters`); `submit`
   validates the approved quantity and current ask without quantizing.
+- `RiskStateStore(..., readonly=True)` opens an existing risk database with
+  SQLite `mode=ro` and no schema or migration writes; `preflight` uses it to read
+  `RiskService.status()` without mutating the risk book.
 - `credentials_from_env` reads only `NOMICRONIX_BINANCE_API_KEY` and
   `NOMICRONIX_BINANCE_API_SECRET`; `masked_key` prints the last four characters.
 - `enableRateLimit = True`; retries are bounded and never retry a submit unless

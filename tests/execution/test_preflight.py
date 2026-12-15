@@ -9,7 +9,12 @@ import pytest
 import nomicronix.execution.__main__ as cli
 from nomicronix.execution.config import ExecutionConfig
 from nomicronix.execution.models import ExchangeError, utc_now_ms
-from nomicronix.execution.preflight import FAIL, PASS, WARN, evaluate_preflight
+from nomicronix.execution.preflight import FAIL, PASS, WARN
+from nomicronix.execution.preflight import evaluate_preflight as _evaluate_preflight
+from nomicronix.risk_engine.config import load_limits
+from nomicronix.risk_engine.models import KillSwitch, RiskStatus
+from nomicronix.risk_engine.service import RiskService
+from nomicronix.risk_engine.store import RiskStateStore
 from nomicronix.signal_delivery.readiness import CriterionResult, ReadinessReport
 from tests.execution.fakes import NOW_MS, FakeAdapter
 
@@ -55,6 +60,31 @@ def ready_report(*failing: str) -> ReadinessReport:
         costs=Decimal("20"),
         criteria=criteria,
     )
+
+
+def ready_risk_status(**overrides: object) -> RiskStatus:
+    values: dict[str, object] = {
+        "equity": Decimal("1000"),
+        "peak_equity": Decimal("1000"),
+        "drawdown_pct": Decimal("0"),
+        "day_start_equity": Decimal("1000"),
+        "daily_pnl": Decimal("0"),
+        "daily_loss_pct": Decimal("0"),
+        "open_positions": 0,
+        "open_risk": Decimal("0"),
+        "exposure": Decimal("0"),
+        "trading_allowed": True,
+        "kill_switch": None,
+        "last_mark_ms": NOW_MS,
+    }
+    values.update(overrides)
+    return RiskStatus(**values)  # type: ignore[arg-type]
+
+
+def evaluate_preflight(config: ExecutionConfig, **kwargs: object):
+    kwargs.setdefault("risk_status", ready_risk_status())
+    kwargs.setdefault("max_mark_age_ms", 300_000)
+    return _evaluate_preflight(config, **kwargs)  # type: ignore[arg-type]
 
 
 def live_config() -> ExecutionConfig:
@@ -283,6 +313,86 @@ def test_missing_credentials_and_adapter_block() -> None:
         assert check_status(report, name) == FAIL
 
 
+def test_an_engaged_kill_switch_blocks() -> None:
+    report = evaluate_preflight(
+        live_config(),
+        key_present=True,
+        key_hint="***1234",
+        adapter=FakeAdapter(permissions={"read"}),
+        readiness=ready_report(),
+        risk_status=ready_risk_status(
+            trading_allowed=False,
+            kill_switch=KillSwitch("manual stop", NOW_MS, "owner"),
+        ),
+        now_ms=NOW_MS,
+    )
+
+    assert report.ready is False
+    assert check_status(report, "risk") == FAIL
+    detail = next(check.detail for check in report.checks if check.name == "risk")
+    assert "kill switch engaged (manual stop)" in detail
+
+
+def test_a_stale_risk_mark_blocks() -> None:
+    report = evaluate_preflight(
+        live_config(),
+        key_present=True,
+        key_hint="***1234",
+        adapter=FakeAdapter(permissions={"read"}),
+        readiness=ready_report(),
+        risk_status=ready_risk_status(
+            trading_allowed=False,
+            last_mark_ms=NOW_MS - 600_000,
+        ),
+        now_ms=NOW_MS,
+    )
+
+    assert report.ready is False
+    assert check_status(report, "risk") == FAIL
+    detail = next(check.detail for check in report.checks if check.name == "risk")
+    assert "risk mark is stale" in detail
+
+
+def test_a_risk_loss_limit_blocks() -> None:
+    report = evaluate_preflight(
+        live_config(),
+        key_present=True,
+        key_hint="***1234",
+        adapter=FakeAdapter(permissions={"read"}),
+        readiness=ready_report(),
+        risk_status=ready_risk_status(
+            trading_allowed=False,
+            daily_loss_pct=Decimal("0.04"),
+            drawdown_pct=Decimal("0.11"),
+        ),
+        now_ms=NOW_MS,
+    )
+
+    assert report.ready is False
+    assert check_status(report, "risk") == FAIL
+    detail = next(check.detail for check in report.checks if check.name == "risk")
+    assert "daily loss 0.04" in detail
+    assert "drawdown 0.11" in detail
+
+
+def test_a_missing_risk_state_blocks() -> None:
+    report = evaluate_preflight(
+        live_config(),
+        key_present=True,
+        key_hint="***1234",
+        adapter=FakeAdapter(permissions={"read"}),
+        readiness=ready_report(),
+        risk_status=None,
+        risk_error="risk database missing.sqlite does not exist",
+        now_ms=NOW_MS,
+    )
+
+    assert report.ready is False
+    assert check_status(report, "risk") == FAIL
+    detail = next(check.detail for check in report.checks if check.name == "risk")
+    assert "risk database missing.sqlite does not exist" in detail
+
+
 class CurrentClockFake(FakeAdapter):
     """A fake whose server time is the real local clock."""
 
@@ -310,6 +420,23 @@ def install_adapter(
     return fake
 
 
+def seed_risk_db(path: Path, *, engage_kill: bool = False) -> None:
+    store = RiskStateStore(path)
+    try:
+        now_ms = utc_now_ms()
+        risk = RiskService(
+            store,
+            load_limits(),
+            initial_cash=Decimal("1000"),
+            clock=lambda: now_ms,
+        )
+        risk.mark({}, now_ms=now_ms)
+        if engage_kill:
+            risk.engage_kill_switch("manual stop", now_ms=now_ms)
+    finally:
+        store.close()
+
+
 def test_cli_preflight_is_ready_exit_zero(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
@@ -319,6 +446,7 @@ def test_cli_preflight_is_ready_exit_zero(
     monkeypatch.setenv("NOMICRONIX_BINANCE_API_KEY", "test-key-1234")
     monkeypatch.setenv("NOMICRONIX_BINANCE_API_SECRET", "test-secret")
     monkeypatch.setattr(cli, "evaluate_readiness", lambda *a, **k: ready_report())
+    seed_risk_db(tmp_path / "risk.sqlite")
 
     code = cli.main(
         [
@@ -336,6 +464,47 @@ def test_cli_preflight_is_ready_exit_zero(
     assert payload["kind"] == "execution-preflight"
     assert {check["status"] for check in payload["checks"]} == {PASS}
     assert fake.private_calls == ["fetch_permissions", "fetch_ip_restriction"]
+
+
+def test_cli_preflight_blocks_on_the_kill_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    config = tmp_path / "execution.toml"
+    config.write_text(LIVE_CONFIG, encoding="utf-8")
+    install_adapter(monkeypatch)
+    monkeypatch.setenv("NOMICRONIX_BINANCE_API_KEY", "test-key-1234")
+    monkeypatch.setenv("NOMICRONIX_BINANCE_API_SECRET", "test-secret")
+    monkeypatch.setattr(cli, "evaluate_readiness", lambda *a, **k: ready_report())
+    seed_risk_db(tmp_path / "risk.sqlite", engage_kill=True)
+
+    code = cli.main(["preflight", *storage(tmp_path), "--config", str(config), "--json"])
+
+    payload = json.loads(capsys.readouterr().out)
+    assert code == 2
+    assert payload["ready"] is False
+    risk = next(check for check in payload["checks"] if check["name"] == "risk")
+    assert risk["status"] == FAIL
+    assert "kill switch engaged" in risk["detail"]
+
+
+def test_cli_preflight_missing_risk_db_fails_closed_without_creating_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    config = tmp_path / "execution.toml"
+    config.write_text(LIVE_CONFIG, encoding="utf-8")
+    install_adapter(monkeypatch)
+    monkeypatch.setenv("NOMICRONIX_BINANCE_API_KEY", "test-key-1234")
+    monkeypatch.setenv("NOMICRONIX_BINANCE_API_SECRET", "test-secret")
+    monkeypatch.setattr(cli, "evaluate_readiness", lambda *a, **k: ready_report())
+    risk_path = tmp_path / "risk.sqlite"
+
+    code = cli.main(["preflight", *storage(tmp_path), "--config", str(config), "--json"])
+
+    payload = json.loads(capsys.readouterr().out)
+    assert code == 2
+    risk = next(check for check in payload["checks"] if check["name"] == "risk")
+    assert risk["status"] == FAIL
+    assert not risk_path.exists()
 
 
 def test_cli_preflight_reports_an_unrestricted_key_exit_two(

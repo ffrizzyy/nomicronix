@@ -17,6 +17,7 @@ from typing import Any
 from nomicronix.execution.adapter import API_KEY_ENV, API_SECRET_ENV, ExchangeAdapter
 from nomicronix.execution.config import ExecutionConfig
 from nomicronix.execution.models import utc_now_ms
+from nomicronix.risk_engine.models import RiskStatus
 from nomicronix.signal_delivery.readiness import ReadinessReport
 
 PASS = "pass"
@@ -297,6 +298,46 @@ def _readiness(readiness: ReadinessReport) -> PreflightCheck:
     )
 
 
+def _risk(
+    status: RiskStatus | None,
+    *,
+    now_ms: int,
+    max_mark_age_ms: int | None,
+    error: str | None,
+) -> PreflightCheck:
+    if status is None:
+        detail = error or "risk status is unavailable; initialize the risk account first"
+        return PreflightCheck(
+            name="risk",
+            status=FAIL,
+            detail=f"not checked: {detail}",
+        )
+    if status.trading_allowed:
+        return PreflightCheck(
+            name="risk",
+            status=PASS,
+            detail=(
+                f"trading allowed; equity {status.equity}, "
+                f"drawdown {status.drawdown_pct}, daily loss {status.daily_loss_pct}"
+            ),
+        )
+    reasons: list[str] = []
+    if status.kill_switch is not None:
+        reasons.append(f"kill switch engaged ({status.kill_switch.reason})")
+    age_ms = now_ms - status.last_mark_ms
+    if max_mark_age_ms is not None and age_ms > max_mark_age_ms:
+        reasons.append(f"risk mark is stale ({age_ms} ms > {max_mark_age_ms} ms)")
+    reasons.append(
+        f"daily loss {status.daily_loss_pct}, drawdown {status.drawdown_pct}, "
+        f"last mark age {age_ms} ms"
+    )
+    return PreflightCheck(
+        name="risk",
+        status=FAIL,
+        detail="trading is not allowed: " + "; ".join(reasons),
+    )
+
+
 def evaluate_preflight(
     config: ExecutionConfig,
     *,
@@ -304,6 +345,9 @@ def evaluate_preflight(
     key_hint: str | None,
     adapter: ExchangeAdapter | None,
     readiness: ReadinessReport,
+    risk_status: RiskStatus | None,
+    max_mark_age_ms: int | None = None,
+    risk_error: str | None = None,
     now_ms: int | None = None,
 ) -> PreflightReport:
     """Run every read-only gate and return one report; never raises for a gate."""
@@ -315,6 +359,12 @@ def evaluate_preflight(
         _key_permissions(adapter, key_present=key_present),
         _ip_restriction(adapter, key_present=key_present),
         _clock(adapter, config, current_ms),
+        _risk(
+            risk_status,
+            now_ms=current_ms,
+            max_mark_age_ms=max_mark_age_ms,
+            error=risk_error,
+        ),
         _readiness(readiness),
     )
     return PreflightReport(checks=checks, readiness=readiness)

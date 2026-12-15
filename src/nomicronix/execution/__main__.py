@@ -20,12 +20,13 @@ from nomicronix.execution.adapter import (
     masked_key,
 )
 from nomicronix.execution.config import load_execution_config
-from nomicronix.execution.models import ExecutionError, OrderIntent
+from nomicronix.execution.models import ExecutionError, OrderIntent, utc_now_ms
 from nomicronix.execution.preflight import evaluate_preflight
 from nomicronix.execution.service import ExecutionService
 from nomicronix.execution.store import ExecutionStore
 from nomicronix.risk_engine.config import ConfigError as RiskConfigError
 from nomicronix.risk_engine.config import load_limits
+from nomicronix.risk_engine.models import RiskStatus
 from nomicronix.risk_engine.service import RiskService
 from nomicronix.risk_engine.store import RiskStateStore
 from nomicronix.risk_engine.store import StoreError as RiskStoreError
@@ -308,18 +309,42 @@ def _run_flatten(args: argparse.Namespace) -> int:
     return 3 if incomplete else 0
 
 
+def _preflight_risk_status(
+    args: argparse.Namespace, now_ms: int
+) -> tuple[RiskStatus | None, str | None, int]:
+    limits = load_limits(args.risk_config)
+    initial_cash = Decimal(args.cash)
+    try:
+        risk_store = RiskStateStore(args.risk_db, readonly=True)
+    except (RiskStoreError, OSError, sqlite3.Error, ValueError) as exc:
+        return None, str(exc), limits.max_signal_age_ms
+    try:
+        risk = RiskService(risk_store, limits, initial_cash=initial_cash, clock=lambda: now_ms)
+        return risk.status(now_ms=now_ms), None, limits.max_signal_age_ms
+    except (RiskStoreError, sqlite3.Error, ValueError, ArithmeticError) as exc:
+        return None, str(exc), limits.max_signal_age_ms
+    finally:
+        risk_store.close()
+
+
 def _run_preflight(args: argparse.Namespace) -> int:
     config = load_execution_config(args.config)
+    now_ms = utc_now_ms()
     api_key = os.environ.get(API_KEY_ENV, "").strip()
     secret = os.environ.get(API_SECRET_ENV, "").strip()
     key_present = bool(api_key and secret)
     adapter = make_adapter(config, (api_key, secret) if key_present else None)
+    risk_status, risk_error, max_mark_age_ms = _preflight_risk_status(args, now_ms)
     report = evaluate_preflight(
         config,
         key_present=key_present,
         key_hint=masked_key(api_key) if key_present else None,
         adapter=adapter,
         readiness=_readiness_checker(args)(),
+        risk_status=risk_status,
+        max_mark_age_ms=max_mark_age_ms,
+        risk_error=risk_error,
+        now_ms=now_ms,
     )
     if args.json:
         print(json.dumps(report.payload(), sort_keys=True, indent=2))

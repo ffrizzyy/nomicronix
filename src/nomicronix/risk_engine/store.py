@@ -119,7 +119,31 @@ class RiskStateStore:
     All mutations go through a transaction. The decision journal is append-only.
     """
 
-    def __init__(self, path: str | Path) -> None:
+    def __init__(self, path: str | Path, *, readonly: bool = False) -> None:
+        self._readonly = readonly
+        if readonly:
+            resolved = Path(path).resolve()
+            if not resolved.is_file():
+                raise StoreError(f"risk database {path} does not exist")
+            try:
+                self._conn = sqlite3.connect(
+                    f"{resolved.as_uri()}?mode=ro",
+                    uri=True,
+                    isolation_level=None,
+                    timeout=_BUSY_TIMEOUT_MS / 1000,
+                )
+                self._conn.row_factory = sqlite3.Row
+                self._conn.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}")
+                self._conn.execute("PRAGMA foreign_keys=ON")
+                table = self._conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'risk_state'"
+                ).fetchone()
+            except sqlite3.Error as exc:
+                raise StoreError(f"risk database {path} cannot be opened read-only: {exc}") from exc
+            if table is None:
+                self._conn.close()
+                raise StoreError(f"risk database {path} has no risk_state table")
+            return
         if str(path) != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(
@@ -157,6 +181,8 @@ class RiskStateStore:
     def load_state(self, now_ms: int, initial_cash: Decimal) -> PortfolioState:
         row = self._conn.execute("SELECT * FROM risk_state WHERE id = 1").fetchone()
         if row is None:
+            if self._readonly:
+                raise StoreError("risk state is not initialized")
             state = PortfolioState.new(initial_cash, now_ms)
             self.save_state(state, now_ms)
             return state

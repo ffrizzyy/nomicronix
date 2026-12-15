@@ -76,9 +76,13 @@ uv run python -m nomicronix.execution preflight --json
 
 It checks the three config switches (`dry_run`, `allow_live`, `stage`),
 credentials in the environment (masked), spot-only, key permissions and IP
-restriction when the exchange reports them, clock skew, and the readiness
-report. Exit `0` means every blocking check passed, `2` means at least one did
-not, and `1` means the config or input is invalid.
+restriction when the exchange reports them, clock skew, risk status and the
+readiness report. The risk check reads the risk database read-only and requires
+`trading_allowed`: kill switch clear, a fresh risk mark, and daily loss and
+drawdown inside limits. A missing, uninitialized or unreadable risk database is
+a blocking check and is never created by preflight. Exit `0` means every
+blocking check passed, `2` means at least one did not, and `1` means the config
+or input is invalid.
 
 A `[WARN]` check does not block: an exchange that does not expose permissions
 or an IP-restriction flag cannot be verified in code, and server time may be
@@ -350,6 +354,7 @@ The opt-in contract test reads a public ticker and cannot place an order.
   Binance's account restrictions endpoint. An explicit `ipRestrict = false`
   blocks preflight and startup; an exchange that omits the flag is a warning and
   stays a manual dashboard check. If the permission probe fails, the key is
-  unverified and preflight blocks.
+  unverified and preflight blocks. It also reports the read-only risk status, so
+  an engaged kill switch, stale mark or loss-limit breach blocks READY.
 - Stage 3 autonomy is out of scope.
 - Live trading is never risk-free. Nothing here is a profit guarantee.

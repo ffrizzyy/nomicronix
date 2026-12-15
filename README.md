@@ -293,8 +293,9 @@ uv run python -m nomicronix.execution flatten --confirm "FLATTEN NOW"
 ```
 
 `preflight` is a read-only report: live switches, credentials, spot-only, key
-permissions and IP restriction, clock skew and the paper-record gate in one run.
-Exit `0` means everything blocking passed; `2` lists the blockers.
+permissions and IP restriction, clock skew, risk status (kill switch, fresh
+mark, loss limits) and the paper-record gate in one run. Exit `0` means
+everything blocking passed; `2` lists the blockers.
 
 The committed [`config/execution.toml`](config/execution.toml) is safe by
 default: `dry_run = true`, stage `shadow`, and `allow_live = false`. Every submit

@@ -223,7 +223,9 @@ an empty allowlist and malformed TOML.
 - Default database: `data/risk.sqlite` (gitignored).
 - SQLite runs in WAL mode with a 30-second busy timeout. Mutations use
   `BEGIN IMMEDIATE`; run one writer process at a time. Do not hand-edit the
-  database.
+  database. `RiskStateStore(path, readonly=True)` opens an existing database
+  with `mode=ro` for status reads without creating or migrating anything;
+  `execution preflight` uses it so it never writes the risk book.
 - Tables:
   - `risk_state`: singleton row with cash, peak equity, day-start equity, UTC day,
     realized P&L today, kill switch, last mark time.

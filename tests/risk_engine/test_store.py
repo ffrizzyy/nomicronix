@@ -12,7 +12,7 @@ from nomicronix.risk_engine.models import (
 )
 from nomicronix.risk_engine.service import RiskService
 from nomicronix.risk_engine.state import PortfolioState
-from nomicronix.risk_engine.store import ApprovalError, RiskStateStore
+from nomicronix.risk_engine.store import ApprovalError, RiskStateStore, StoreError
 from tests.risk_engine.fakes import NOW_MS, make_instrument, make_proposal
 
 
@@ -200,3 +200,39 @@ def test_file_database_uses_wal_and_a_busy_timeout(tmp_path) -> None:
         assert str(reopened._conn.execute("PRAGMA busy_timeout").fetchone()[0]) == "30000"
     finally:
         reopened.close()
+
+
+def test_readonly_store_reads_state_without_mutating(tmp_path) -> None:
+    path = tmp_path / "risk.sqlite"
+    store, service = make_service(str(path))
+    try:
+        service.mark({"BTC/USDT": Decimal("110")})
+    finally:
+        store.close()
+
+    readonly = RiskStateStore(path, readonly=True)
+    try:
+        state = readonly.load_state(NOW_MS, Decimal("1000"))
+        assert state.cash == Decimal("1000")
+        assert state.last_mark_ms == NOW_MS
+    finally:
+        readonly.close()
+
+
+def test_readonly_store_refuses_a_missing_database(tmp_path) -> None:
+    path = tmp_path / "missing.sqlite"
+    with pytest.raises(StoreError, match="does not exist"):
+        RiskStateStore(path, readonly=True)
+    assert not path.exists()
+
+
+def test_readonly_store_does_not_initialize_an_empty_database(tmp_path) -> None:
+    path = tmp_path / "empty.sqlite"
+    store = RiskStateStore(path)
+    store.close()
+    readonly = RiskStateStore(path, readonly=True)
+    try:
+        with pytest.raises(StoreError, match="not initialized"):
+            readonly.load_state(NOW_MS, Decimal("1000"))
+    finally:
+        readonly.close()
