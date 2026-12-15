@@ -532,6 +532,14 @@ def test_a_ticker_missing_a_side_fails_closed() -> None:
     assert caught.value.code == "bad_ticker"
 
 
+def test_a_non_positive_ticker_fails_closed() -> None:
+    client = FakeClient()
+    client.fetch_ticker = lambda symbol: {"bid": 0, "ask": 2, "last": 1}  # type: ignore[method-assign]
+    with pytest.raises(ExchangeError) as caught:
+        adapter(client).fetch_ticker("BTC/USDT")
+    assert caught.value.code == "bad_ticker"
+
+
 def test_ticker_uses_the_local_clock_when_timestamp_is_absent() -> None:
     client = FakeClient()
 

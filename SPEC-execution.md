@@ -178,10 +178,11 @@ These are the reason the module exists. Each is enforced, not documented away.
   symbol's market max quantity, and rounded down to the allowed quantity step;
   it is never rounded up. A position that exists only in the paper book, a
   quantity that rounds down to zero, a sell below the exchange minimum quantity,
-  or a sell below minimum notional at the last risk mark is skipped and reported
+  or a sell below minimum notional at the live ticker bid is skipped and reported
   with its journaled reason (`no_exchange_balance`, `symbol_filters`,
-  `min_quantity`, `min_notional`) rather than sold. A failed filter probe skips
-  only that position so other positions can still close. It is the panic button;
+  `min_quantity`, `market_price`, `min_notional`) rather than sold. A failed
+  filter or ticker probe skips only that position so other positions can still
+  close. It is the panic button;
   it still reports fills through `record_fill`. It never bypasses size limits
   because it only reduces exposure, and it works while the kill switch is
   engaged for the same reason. Unknown exchange orders are canceled too and
@@ -249,6 +250,8 @@ class ExchangeAdapter(Protocol):
   `PRICE_FILTER` and `NOTIONAL` into `SymbolFilters`. A missing market or
   unusable filter fails closed (`unknown_symbol` / `bad_market_filters`); `submit`
   validates the approved quantity and current ask without quantizing.
+- `fetch_ticker` rejects a missing, non-positive or inverted bid/ask/last with
+  `bad_ticker`, so callers only ever see a validated positive quote.
 - `RiskStateStore(..., readonly=True)` opens an existing risk database with
   SQLite `mode=ro` and no schema or migration writes; `preflight` uses it to read
   `RiskService.status()` without mutating the risk book.

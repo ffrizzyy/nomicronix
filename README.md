@@ -305,8 +305,9 @@ checks readiness, re-checks risk, re-applies the slippage ceiling, validates the
 approved quantity and ask against the exchange symbol filters, and refuses while
 reconciliation is unclean. Flatten caps each sell at the real exchange balance,
 caps and rounds it down to the exchange step/max, and reports paper-only
-positions, dust or below-minimum-notional sells as skipped with journaled
-reasons instead of inventing a sell.
+positions, dust, missing ticker prices or below-minimum-notional sells (checked
+at the live ticker bid) as skipped with journaled reasons instead of inventing a
+sell.
 See [`docs/execution.md`](docs/execution.md) for the live switches, the readiness
 gate, the trade-only key checks and the panic path.
 

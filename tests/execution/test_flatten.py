@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 
@@ -227,6 +228,86 @@ def test_flatten_skips_a_sell_below_minimum_notional() -> None:
         assert payload["action"] == "skip"
         assert payload["reason"] == "min_notional"
         assert "min_notional" in payload["reasons"]
+    finally:
+        harness.close()
+
+
+def test_flatten_uses_the_live_bid_for_the_minimum_notional_check() -> None:
+    harness, signal, _ = filled_harness()
+    try:
+        harness.adapter.balance_map = {"BTC": Decimal("0.05")}
+        harness.adapter.set_ticker(signal.symbol, bid="300", ask="300.1", at_ms=NOW_MS)
+        flattened = harness.service.flatten("FLATTEN NOW")
+
+        assert len(flattened.closed) == 1
+        assert flattened.closed[0].filled_quantity == Decimal("0.05")
+        assert harness.adapter.create_calls[-1][2] == Decimal("0.05")
+        positions = harness.risk.positions()
+        assert len(positions) == 1
+        assert positions[0].quantity == Decimal("0.95")
+    finally:
+        harness.close()
+
+
+def test_flatten_skips_a_sell_below_minimum_notional_at_the_live_bid() -> None:
+    harness, signal, _ = filled_harness()
+    try:
+        harness.adapter.balance_map = {"BTC": Decimal("0.15")}
+        harness.adapter.set_ticker(signal.symbol, bid="50", ask="50.1", at_ms=NOW_MS)
+        before = len(harness.adapter.create_calls)
+        flattened = harness.service.flatten("FLATTEN NOW")
+
+        assert flattened.closed == ()
+        assert flattened.skipped == (signal.signal_id,)
+        assert flattened.skipped_reasons == ((signal.signal_id, "min_notional"),)
+        assert len(harness.adapter.create_calls) == before
+        assert len(harness.risk.positions()) == 1
+        events = harness.store.events_for(intent_id_for(signal.signal_id))
+        payload = events[-1].payload
+        assert payload["reason"] == "min_notional"
+        assert payload["reference_price"] == "50"
+        assert payload["reference_source"] == "ticker_bid"
+    finally:
+        harness.close()
+
+
+def test_flatten_skips_when_the_ticker_cannot_be_fetched() -> None:
+    harness, signal, _ = filled_harness()
+    try:
+        harness.adapter.failures["fetch_ticker"] = ExchangeError("offline", code="network_error")
+        before = len(harness.adapter.create_calls)
+        flattened = harness.service.flatten("FLATTEN NOW")
+
+        assert flattened.closed == ()
+        assert flattened.skipped == (signal.signal_id,)
+        assert flattened.skipped_reasons == ((signal.signal_id, "market_price"),)
+        assert len(harness.adapter.create_calls) == before
+        assert len(harness.risk.positions()) == 1
+        events = harness.store.events_for(intent_id_for(signal.signal_id))
+        payload = events[-1].payload
+        assert payload["action"] == "skip"
+        assert payload["reason"] == "market_price"
+        assert payload["detail"] == "network_error"
+    finally:
+        harness.close()
+
+
+def test_flatten_skips_a_non_positive_live_bid() -> None:
+    harness, signal, _ = filled_harness()
+    try:
+        harness.adapter.fetch_ticker = lambda symbol: SimpleNamespace(  # type: ignore[method-assign]
+            bid=Decimal("0"), at_ms=NOW_MS
+        )
+        before = len(harness.adapter.create_calls)
+        flattened = harness.service.flatten("FLATTEN NOW")
+
+        assert flattened.closed == ()
+        assert flattened.skipped == (signal.signal_id,)
+        assert flattened.skipped_reasons == ((signal.signal_id, "market_price"),)
+        assert len(harness.adapter.create_calls) == before
+        events = harness.store.events_for(intent_id_for(signal.signal_id))
+        payload = events[-1].payload
+        assert payload["detail"] == "non_positive_price"
     finally:
         harness.close()
 

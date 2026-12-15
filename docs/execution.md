@@ -57,12 +57,13 @@ because it can only reduce exposure. Each sell is capped at the actual exchange
 balance, then capped at the symbol's market max quantity and rounded down to its
 allowed quantity step; the sell is never rounded up. Positions that exist only
 in the paper book, quantities that round down to zero, sells below the exchange
-minimum quantity, and sells below minimum notional at the last risk mark are
+minimum quantity, and sells below minimum notional at the live ticker bid are
 skipped and reported instead of sent. Every skip journals its reason
-(`no_exchange_balance`, `symbol_filters`, `min_quantity`, `min_notional`) under a
-`flattened` event; a failed filter probe skips that position so other positions
-can still close. `flatten` reports a `skipped_reasons` map alongside the skipped
-signal ids. An incomplete flatten exits `3`.
+(`no_exchange_balance`, `symbol_filters`, `min_quantity`, `market_price`,
+`min_notional`) under a `flattened` event; a failed filter or ticker probe skips
+that position so other positions can still close. `flatten` reports a
+`skipped_reasons` map alongside the skipped signal ids. An incomplete flatten
+exits `3`.
 
 ## Preflight
 

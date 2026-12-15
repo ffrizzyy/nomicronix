@@ -117,13 +117,18 @@ class CcxtAdapter:
             raise ExchangeError(
                 f"ticker for {symbol} is missing bid, ask or last", code="bad_ticker"
             )
-        return Ticker(
-            symbol=str(raw.get("symbol", symbol)),
-            bid=bid,
-            ask=ask,
-            last=last,
-            at_ms=int(raw.get("timestamp") or utc_now_ms()),
-        )
+        try:
+            return Ticker(
+                symbol=str(raw.get("symbol", symbol)),
+                bid=bid,
+                ask=ask,
+                last=last,
+                at_ms=int(raw.get("timestamp") or utc_now_ms()),
+            )
+        except (TypeError, ValueError) as exc:
+            raise ExchangeError(
+                f"ticker for {symbol} is invalid: {exc}", code="bad_ticker"
+            ) from exc
 
     def fetch_symbol_filters(self, symbol: str) -> SymbolFilters:
         """Read the exchange's quantity and price rules for one symbol.

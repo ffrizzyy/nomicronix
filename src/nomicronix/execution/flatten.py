@@ -175,11 +175,68 @@ def flatten(
         if filters.max_quantity is not None:
             sellable = min(sellable, filters.max_quantity)
         sellable = floor_to_step(sellable, filters.quantity_step)
-        reasons = (
-            ("min_quantity",)
-            if sellable <= 0
-            else filters.quantity_violations(sellable, position.current_price)
-        )
+        if sellable <= 0:
+            _skip(
+                store,
+                now,
+                position,
+                skipped,
+                skipped_reasons,
+                "min_quantity",
+                {
+                    "reasons": ["min_quantity"],
+                    "risk_quantity": str(position.quantity),
+                    "exchange_quantity": str(available),
+                    "sell_quantity": str(sellable),
+                    "quantity_step": str(filters.quantity_step),
+                    "min_quantity": str(filters.min_quantity),
+                    "max_quantity": (
+                        None if filters.max_quantity is None else str(filters.max_quantity)
+                    ),
+                    "min_notional": str(filters.min_notional),
+                },
+            )
+            continue
+
+        try:
+            ticker = adapter.fetch_ticker(position.symbol)
+        except ExchangeError as exc:
+            _skip(
+                store,
+                now,
+                position,
+                skipped,
+                skipped_reasons,
+                "market_price",
+                {
+                    "detail": exc.code,
+                    "risk_quantity": str(position.quantity),
+                    "exchange_quantity": str(available),
+                    "sell_quantity": str(sellable),
+                },
+            )
+            continue
+        reference_price = ticker.bid
+        if reference_price <= 0:
+            _skip(
+                store,
+                now,
+                position,
+                skipped,
+                skipped_reasons,
+                "market_price",
+                {
+                    "detail": "non_positive_price",
+                    "risk_quantity": str(position.quantity),
+                    "exchange_quantity": str(available),
+                    "sell_quantity": str(sellable),
+                    "reference_price": str(reference_price),
+                    "ticker_at_ms": ticker.at_ms,
+                },
+            )
+            continue
+
+        reasons = filters.quantity_violations(sellable, reference_price)
         if reasons:
             _skip(
                 store,
@@ -193,7 +250,9 @@ def flatten(
                     "risk_quantity": str(position.quantity),
                     "exchange_quantity": str(available),
                     "sell_quantity": str(sellable),
-                    "reference_price": str(position.current_price),
+                    "reference_price": str(reference_price),
+                    "reference_source": "ticker_bid",
+                    "ticker_at_ms": ticker.at_ms,
                     "quantity_step": str(filters.quantity_step),
                     "min_quantity": str(filters.min_quantity),
                     "max_quantity": (
