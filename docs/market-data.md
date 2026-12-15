@@ -137,11 +137,12 @@ instead of hiding it, which is the intended behaviour.
 
 ## Known limitations
 
-- **Use one process per database file.** SQLite is in its default journal mode, so a
-  long-running `live` writer and another process (backfill, verify, or a consumer reading
-  history) can block each other or fail with "database is locked". Enabling WAL mode would
-  fix this and is a small change; it has not been made because it changes how the database
-  file behaves. Decide before `backtesting` starts reading while `live` runs.
+- **WAL, one writer at a time.** The SQLite file runs in WAL mode with a 30-second
+  busy timeout, so a reader (`backtesting`, `strategy-engine`, `verify`) can read while
+  `live` or `backfill` writes, and a writer waits briefly for a lock instead of failing
+  immediately. Writes still serialize, so do not run two independent writers against
+  the same database. The `-wal` and `-shm` sidecar files belong to the database while
+  it is open.
 - Stopping `live` with SIGTERM (not Ctrl-C) just ends the process. That is safe, since the
   next start catches up.
 - Spot candles only. Order book depth and funding rates are out of scope for now.

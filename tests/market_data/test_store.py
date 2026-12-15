@@ -1,3 +1,4 @@
+import sqlite3
 from decimal import Decimal
 from pathlib import Path
 
@@ -178,6 +179,40 @@ def test_exchanges_do_not_see_each_others_candles(tmp_path: Path) -> None:
 
     assert bybit.latest_candle("BTC/USDT", "1h") is None
     assert binance.latest_candle("BTC/USDT", "1h") is not None
+
+
+def test_file_database_uses_wal_and_a_busy_timeout(tmp_path: Path) -> None:
+    path = tmp_path / "market.sqlite"
+    store = SqliteStore(path, "binance", now_ms=lambda: NOW_MS)
+    try:
+        mode = store._conn.execute("PRAGMA journal_mode").fetchone()[0]
+        timeout_ms = store._conn.execute("PRAGMA busy_timeout").fetchone()[0]
+    finally:
+        store.close()
+
+    assert str(mode).lower() == "wal"
+    assert timeout_ms == 30_000
+    probe = sqlite3.connect(path)
+    try:
+        assert str(probe.execute("PRAGMA journal_mode").fetchone()[0]).lower() == "wal"
+    finally:
+        probe.close()
+
+
+def test_two_connections_can_read_and_write_the_same_file(tmp_path: Path) -> None:
+    path = tmp_path / "market.sqlite"
+    writer = SqliteStore(path, "binance", now_ms=lambda: NOW_MS)
+    reader = SqliteStore(path, "binance", now_ms=lambda: NOW_MS)
+    try:
+        writer.upsert_candles(make_candles(JAN_1_2025_MS, 2))
+        assert reader.latest_candle("BTC/USDT", "1h") == make_candles(JAN_1_2025_MS, 2)[-1]
+        writer.upsert_candles(make_candles(JAN_1_2025_MS + 2 * HOUR_MS, 1))
+        latest = reader.latest_candle("BTC/USDT", "1h")
+        assert latest is not None
+        assert latest.open_time_ms == JAN_1_2025_MS + 2 * HOUR_MS
+    finally:
+        reader.close()
+        writer.close()
 
 
 # --- gap detection: pure functions ----------------------------------------------------------

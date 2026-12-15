@@ -321,8 +321,9 @@ typing and a coverage floor. No CI job needs exchange credentials.
 
 ## Known limitations
 
-- `market-data` uses SQLite in its default journal mode. Use one writer process per
-  database file until WAL is enabled for that module.
+- `market-data` uses SQLite in WAL mode with a 30-second busy timeout, so readers can
+  read while a writer runs; writes still serialize, so use one writer process per
+  database file.
 - `backtesting` handles one symbol and one timeframe per run, long only, with full
   fills. It does not simulate partial fills or `risk-engine` limits; it uses a
   fixed 25% notional sizer. Out-of-sample results are still research evidence.

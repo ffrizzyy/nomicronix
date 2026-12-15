@@ -41,6 +41,7 @@ ON CONFLICT (exchange, symbol, timeframe, open_time_ms) DO UPDATE SET
 """
 
 _SELECT_COLUMNS = "open_time_ms, open, high, low, close, volume"
+_BUSY_TIMEOUT_MS = 30_000
 
 
 class MarketDataStore(Protocol):
@@ -82,7 +83,10 @@ class SqliteStore:
     ) -> None:
         if str(path) != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(path)
+        self._conn = sqlite3.connect(str(path), timeout=_BUSY_TIMEOUT_MS / 1000)
+        self._conn.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}")
+        if str(path) != ":memory:":
+            self._conn.execute("PRAGMA journal_mode = WAL")
         self._conn.execute(_SCHEMA)
         self._exchange = exchange
         self._now_ms = now_ms
