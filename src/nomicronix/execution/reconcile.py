@@ -10,22 +10,42 @@ from __future__ import annotations
 from decimal import Decimal
 
 from nomicronix.execution.adapter import ExchangeAdapter
+from nomicronix.execution.fills import FillReporter
 from nomicronix.execution.models import (
     EventType,
     ExchangeError,
+    ExchangeOrder,
     IntentState,
     OrderEvent,
+    OrderIntent,
     Reconciliation,
 )
 from nomicronix.execution.store import ExecutionStore
 from nomicronix.risk_engine.service import RiskService
+from nomicronix.risk_engine.store import ApprovalError
 
 _QUOTE_ASSETS = frozenset({"USDT", "USDC", "FDUSD", "BUSD", "TUSD", "DAI"})
 _TOLERANCE = Decimal("0.00000001")
+_MISMATCH_CODES = frozenset({"wrong_order", "overfilled", "fill_regressed", "bad_fill"})
 
 
 def _quoted_symbol(asset: str) -> str:
     return f"{asset}/USDT"
+
+
+def _order_mismatch(intent: OrderIntent, order: ExchangeOrder) -> str | None:
+    if order.client_order_id != intent.intent_id:
+        return f"client order id {order.client_order_id} does not match intent {intent.intent_id}"
+    if order.symbol != intent.symbol:
+        return f"symbol {order.symbol} does not match intent symbol {intent.symbol}"
+    if order.quantity != intent.quantity:
+        return f"quantity {order.quantity} does not match intent quantity {intent.quantity}"
+    if intent.exchange_order_id is not None and order.exchange_order_id != intent.exchange_order_id:
+        return (
+            f"exchange order id {order.exchange_order_id} does not match "
+            f"intent exchange order id {intent.exchange_order_id}"
+        )
+    return None
 
 
 def reconcile(
@@ -39,11 +59,28 @@ def reconcile(
     matched: list[str] = []
     missing: list[str] = []
     unknown: list[str] = []
+    mismatched: list[str] = []
     unknown_positions: list[str] = []
     detail: list[str] = []
+    reporter = FillReporter(risk, store)
 
     open_orders = adapter.open_orders()
     open_by_client = {order.client_order_id: order for order in open_orders}
+
+    def apply_snapshot(intent: OrderIntent, order: ExchangeOrder) -> None:
+        try:
+            reporter.apply(intent, order, now_ms=now_ms)
+        except ExchangeError as exc:
+            if exc.code not in _MISMATCH_CODES:
+                raise
+            mismatched.append(intent.intent_id)
+            detail.append(f"mismatched_order: {intent.intent_id} {exc}")
+            return
+        except ApprovalError as exc:
+            mismatched.append(intent.intent_id)
+            detail.append(f"mismatched_order: {intent.intent_id} risk fill refused: {exc}")
+            return
+        matched.append(intent.intent_id)
 
     submitted = store.list_intents([IntentState.SUBMITTED])
     for intent in submitted:
@@ -52,6 +89,11 @@ def reconcile(
             if matched_open is None:
                 missing.append(intent.intent_id)
                 detail.append(f"missing_order: {intent.intent_id} has no exchange order id")
+                continue
+            mismatch = _order_mismatch(intent, matched_open)
+            if mismatch is not None:
+                mismatched.append(intent.intent_id)
+                detail.append(f"mismatched_order: {intent.intent_id} {mismatch}")
                 continue
             store.update_intent(
                 intent.intent_id,
@@ -63,17 +105,22 @@ def reconcile(
                     {"attached_exchange_order_id": matched_open.exchange_order_id},
                 ),
             )
-            matched.append(intent.intent_id)
+            apply_snapshot(intent, matched_open)
             continue
         try:
-            adapter.fetch_order(intent.exchange_order_id, intent.symbol)
+            order = adapter.fetch_order(intent.exchange_order_id, intent.symbol)
         except ExchangeError as exc:
             if exc.code != "unknown_order":
                 raise
             missing.append(intent.intent_id)
             detail.append(f"missing_order: {intent.intent_id} is not at the exchange")
-        else:
-            matched.append(intent.intent_id)
+            continue
+        mismatch = _order_mismatch(intent, order)
+        if mismatch is not None:
+            mismatched.append(intent.intent_id)
+            detail.append(f"mismatched_order: {intent.intent_id} {mismatch}")
+            continue
+        apply_snapshot(intent, order)
 
     submitted_ids = {intent.intent_id for intent in submitted}
     for order in open_orders:
@@ -93,6 +140,12 @@ def reconcile(
                 f"unknown_position: {position.symbol} risk holds {position.quantity} "
                 f"but the exchange holds {held}"
             )
+        elif held > position.quantity + _TOLERANCE:
+            unknown_positions.append(position.symbol)
+            detail.append(
+                f"unknown_position: {position.symbol} risk holds {position.quantity} "
+                f"but the exchange holds {held} (balance exceeds the risk position)"
+            )
     for asset, amount in sorted(balances.items()):
         if asset in _QUOTE_ASSETS or amount <= _TOLERANCE:
             continue
@@ -106,6 +159,7 @@ def reconcile(
         matched=tuple(matched),
         unknown_orders=tuple(unknown),
         missing_orders=tuple(missing),
+        mismatched_orders=tuple(mismatched),
         unknown_positions=tuple(unknown_positions),
         detail=tuple(detail),
     )
@@ -122,10 +176,13 @@ def _journal(store: ExecutionStore, report: Reconciliation, now_ms: int) -> None
         "matched": list(report.matched),
         "unknown_orders": list(report.unknown_orders),
         "missing_orders": list(report.missing_orders),
+        "mismatched_orders": list(report.mismatched_orders),
         "unknown_positions": list(report.unknown_positions),
         "detail": list(report.detail),
     }
-    targets = list(report.missing_orders) + list(report.unknown_orders) or ["nx-reconcile"]
+    targets = list(report.missing_orders) + list(report.unknown_orders) + list(
+        report.mismatched_orders
+    ) or ["nx-reconcile"]
     for target in targets:
         intent_id = target if target.startswith("nx-") else f"nx-unknown-{target}"
         store.append_event(OrderEvent(intent_id, EventType.RECONCILED, now_ms, payload))

@@ -180,3 +180,160 @@ def test_a_network_error_during_reconciliation_is_not_swallowed() -> None:
         assert caught.value.code == "network_error"
     finally:
         harness.close()
+
+
+def test_a_terminal_exchange_snapshot_is_applied_to_the_journal_and_risk_book() -> None:
+    harness = build(config=live_config())
+    try:
+        signal = make_candidate()
+        intent = harness.service.shadow(signal, now_ms=signal.created_at_ms)
+        harness.store.update_intent(
+            intent.intent_id,
+            state=IntentState.SUBMITTED,
+            exchange_order_id="ex-filled",
+        )
+        order = make_order(
+            client_order_id=intent.intent_id,
+            exchange_order_id="ex-filled",
+            status=OrderStatus.CLOSED,
+            quantity=str(intent.quantity),
+            filled_quantity=str(intent.quantity),
+            average_price="100.5",
+            fee="0.1",
+            raw_status="FILLED",
+        )
+        harness.adapter.orders[intent.intent_id] = order
+        harness.adapter.by_exchange_id["ex-filled"] = order
+        harness.adapter.balance_map = {"BTC": intent.quantity, "USDT": Decimal("899")}
+
+        report = harness.service.reconcile()
+
+        assert report.clean is True
+        assert report.matched == (intent.intent_id,)
+        stored = harness.store.get_intent(intent.intent_id)
+        assert stored is not None
+        assert stored.state is IntentState.FILLED
+        assert stored.filled_quantity == intent.quantity
+        positions = harness.risk.positions()
+        assert len(positions) == 1
+        assert positions[0].quantity == intent.quantity
+    finally:
+        harness.close()
+
+
+def test_a_terminal_canceled_snapshot_expires_the_remainder() -> None:
+    harness = build(config=live_config())
+    try:
+        signal = make_candidate()
+        intent = harness.service.shadow(signal, now_ms=signal.created_at_ms)
+        harness.store.update_intent(
+            intent.intent_id,
+            state=IntentState.SUBMITTED,
+            exchange_order_id="ex-canceled",
+        )
+        order = make_order(
+            client_order_id=intent.intent_id,
+            exchange_order_id="ex-canceled",
+            status=OrderStatus.CANCELED,
+            quantity=str(intent.quantity),
+            filled_quantity="0",
+            raw_status="CANCELED",
+        )
+        harness.adapter.by_exchange_id["ex-canceled"] = order
+
+        report = harness.service.reconcile()
+
+        assert report.clean is True
+        assert report.matched == (intent.intent_id,)
+        stored = harness.store.get_intent(intent.intent_id)
+        assert stored is not None
+        assert stored.state is IntentState.CANCELED
+        approval = harness.risk_store.load_approval(signal.signal_id)
+        assert approval is not None
+        assert approval.consumed_at_ms is not None
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"symbol": "ETH/USDT"},
+        {"client_order_id": "nx-other"},
+        {"quantity": "2"},
+    ],
+)
+def test_an_order_mismatch_is_reported_and_not_applied(overrides: dict[str, str]) -> None:
+    harness = build(config=live_config())
+    try:
+        intent = make_intent(
+            signal_id="sig-mismatch",
+            state=IntentState.SUBMITTED,
+            exchange_order_id="ex-mismatch",
+        )
+        harness.store.create_intent(intent)
+        fields: dict[str, object] = {
+            "client_order_id": intent.intent_id,
+            "exchange_order_id": "ex-mismatch",
+            "status": OrderStatus.CLOSED,
+            "quantity": str(intent.quantity),
+            "filled_quantity": str(intent.quantity),
+            "average_price": "100",
+            "raw_status": "FILLED",
+        }
+        fields.update(overrides)
+        order = make_order(**fields)  # type: ignore[arg-type]
+        harness.adapter.by_exchange_id["ex-mismatch"] = order
+
+        report = harness.service.reconcile()
+
+        assert report.clean is False
+        assert report.mismatched_orders == (intent.intent_id,)
+        assert any("mismatched_order" in line for line in report.detail)
+        stored = harness.store.get_intent(intent.intent_id)
+        assert stored is not None
+        assert stored.state is IntentState.SUBMITTED
+        journaled = harness.store.events_for(intent.intent_id)
+        assert any(
+            event.payload.get("mismatched_orders") == [intent.intent_id] for event in journaled
+        )
+    finally:
+        harness.close()
+
+
+def test_an_unconfirmed_intent_not_visible_as_open_stays_missing() -> None:
+    harness = build(config=live_config())
+    try:
+        intent = make_intent(signal_id="sig-unconfirmed", state=IntentState.SUBMITTED)
+        harness.store.create_intent(intent)
+        order = make_order(
+            client_order_id=intent.intent_id,
+            exchange_order_id="ex-late",
+            status=OrderStatus.CLOSED,
+            filled_quantity="1",
+            average_price="100",
+            raw_status="FILLED",
+        )
+        harness.adapter.orders[intent.intent_id] = order
+        harness.adapter.by_exchange_id["ex-late"] = order
+
+        report = harness.service.reconcile()
+
+        assert report.clean is False
+        assert report.missing_orders == (intent.intent_id,)
+    finally:
+        harness.close()
+
+
+def test_an_exchange_balance_exceeding_the_risk_position_is_reported() -> None:
+    harness, _, _ = filled_harness()
+    try:
+        harness.adapter.balance_map = {"BTC": Decimal("2")}
+
+        report = harness.service.reconcile()
+
+        assert report.clean is False
+        assert report.unknown_positions == ("BTC/USDT",)
+        assert any("balance exceeds the risk position" in line for line in report.detail)
+    finally:
+        harness.close()

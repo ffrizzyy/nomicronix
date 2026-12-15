@@ -249,6 +249,7 @@ def _run_reconcile(args: argparse.Namespace) -> int:
         "matched": list(report.matched),
         "unknown_orders": list(report.unknown_orders),
         "missing_orders": list(report.missing_orders),
+        "mismatched_orders": list(report.mismatched_orders),
         "unknown_positions": list(report.unknown_positions),
         "detail": list(report.detail),
     }

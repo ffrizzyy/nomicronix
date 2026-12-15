@@ -45,8 +45,8 @@ Every `submit` must pass all of these before the exchange is touched:
    not moved beyond `max_slippage_bps` from the signal entry.
 9. `RiskService.status().trading_allowed` is true (kill switch clear, fresh mark,
    daily loss and drawdown inside limits).
-10. `reconcile` is clean: no unknown orders, missing orders or unexplained
-    positions.
+10. `reconcile` is clean: no unknown orders, missing orders, mismatched orders
+    or unexplained positions.
 
 An intent already `submitted` may always be resumed and polled, even if
 readiness later drops, so an in-flight order is never abandoned. Readiness only
@@ -229,8 +229,9 @@ private config.
    limit).
 4. It polls until terminal or `order_timeout_ms`. A timeout leaves the intent
    `submitted`; `reconcile` then matches it by client id, attaches the exchange
-   order id when it can, and otherwise reports it as missing for the owner to
-   resolve. Nothing is ever auto-resubmitted.
+   order id when it can, applies the exchange snapshot to the journal and risk
+   book, and otherwise reports it as missing for the owner to resolve. Nothing
+   is ever auto-resubmitted.
 5. Exchange fills are aggregated and reported to `RiskService.record_fill` as
    one increment per exchange update. Each increment carries a deterministic
    fill key, so replaying the same exchange update after a crash is a no-op. A
@@ -264,13 +265,20 @@ the position twice. `flatten` uses the same mechanism for its close fills.
 1. Fetch every open order and all balances.
 2. Match each local `submitted` intent to its exchange order by exchange id, or
    by client id when a submit outcome is unknown. A match attaches the exchange
-   order id and journals a `reconciled` event.
+   order id and journals a `reconciled` event. The exchange snapshot is applied
+   through `FillReporter`: partial fills are reported once by increment, and a
+   terminal snapshot drives `filled`, `canceled`, `rejected` or `failed` and
+   expires any canceled remainder. The order must agree with the intent on
+   client id, symbol, quantity and exchange id; otherwise it is not applied.
 3. Report:
-   - `missing_orders`: a local submitted intent with no exchange order;
+   - `missing_orders`: a local submitted intent with no visible exchange order
+     (including an unconfirmed intent that is not in the open-order list);
    - `unknown_orders`: an open exchange order with no local submitted intent;
+   - `mismatched_orders`: an exchange order whose identity or quantity disagrees
+     with the local intent, or a snapshot the risk book refuses;
    - `unknown_positions`: a non-quote balance with no risk position, or a risk
-     position larger than the exchange balance.
-4. Return clean only when all three sets are empty.
+     position whose size differs in either direction from the exchange balance.
+4. Return clean only when all four sets are empty.
 
 An unclean report exits `3` and blocks submissions. Mismatches are journaled as
 `reconciled` events. There is no "ignore" flag.
@@ -306,8 +314,8 @@ The opt-in contract test reads a public ticker and cannot place an order.
   rebalancing.
 - The exchange's live symbol filters are not fetched yet; the config's
   `quantity_step`, `min_quantity` and `min_notional` are authoritative.
-- `reconcile` reports and attaches known orders, but does not apply fills or
-  terminalize intents by itself. An unknown non-open outcome stays manual and is
+- `reconcile` validates and applies visible exchange snapshots, including
+  terminal fills and cancels. An unknown non-open outcome stays manual and is
   never auto-resubmitted.
 - Fill reporting to `risk-engine` and the execution journal use separate SQLite
   transactions. The durable fill key makes a replay safe, but the two writes

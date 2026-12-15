@@ -151,6 +151,7 @@ def test_reconciliation_clean_means_no_mismatches() -> None:
     assert Reconciliation(matched=("nx-a",)).clean is True
     assert Reconciliation(unknown_orders=("nx-a",)).clean is False
     assert Reconciliation(missing_orders=("nx-a",)).clean is False
+    assert Reconciliation(mismatched_orders=("nx-a",)).clean is False
     assert Reconciliation(unknown_positions=("BTC/USDT",)).clean is False
 
 

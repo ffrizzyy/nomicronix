@@ -294,12 +294,18 @@ class Reconciliation:
     matched: tuple[str, ...] = ()
     unknown_orders: tuple[str, ...] = ()
     missing_orders: tuple[str, ...] = ()
+    mismatched_orders: tuple[str, ...] = ()
     unknown_positions: tuple[str, ...] = ()
     detail: tuple[str, ...] = ()
 
     @property
     def clean(self) -> bool:
-        return not (self.unknown_orders or self.missing_orders or self.unknown_positions)
+        return not (
+            self.unknown_orders
+            or self.missing_orders
+            or self.mismatched_orders
+            or self.unknown_positions
+        )
 
 
 @dataclass(frozen=True, slots=True)

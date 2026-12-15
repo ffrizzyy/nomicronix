@@ -80,7 +80,8 @@ command before the exchange call; `flattened` records a panic-path action, even
 for an exchange order with no local intent.
 
 **`Reconciliation`** — the result of comparing open orders and balances with the
-journal: matched orders, unknown orders, unknown positions and a `clean` flag.
+journal: matched orders, unknown orders, missing orders, mismatched orders,
+unknown positions and a `clean` flag.
 
 ## Safety properties
 
@@ -148,8 +149,9 @@ These are the reason the module exists. Each is enforced, not documented away.
 5. Poll until the order is terminal (`closed`, `canceled`, `rejected`,
    `expired`) or the configured timeout elapses. A timeout leaves the intent
    `submitted`; `reconcile` attaches the exchange order id when the order is
-   visible and otherwise reports it as missing for the owner to resolve. Never
-   resubmit automatically.
+   visible, applies the validated snapshot (partial fills and terminal
+   fill/cancel) through the fill reporter, and otherwise reports it as missing
+   for the owner to resolve. Never resubmit automatically.
 6. Aggregate fills and call `RiskService.record_fill` once per observed exchange
    increment with the filled quantity, average price and summed fee.
 7. Journal the terminal event and print a deterministic summary.
@@ -349,13 +351,22 @@ open positions through the read-only `RiskService.positions()` and
 `reconcile` is mandatory before any new submission and is safe to re-run:
 
 1. Fetch open orders and balances from the exchange.
-2. Compare every local `submitted` intent with an exchange order by client id.
-3. Journal unknown exchange orders, local intents missing on the exchange, and
-   positions that do not match the risk book.
-4. Mark the run `clean` only when all three sets match, prices and quantities
-   included.
-5. If not clean, refuse submissions until the owner resolves it. There is no
+2. Match every local `submitted` intent with an exchange order by exchange id or
+   client id. Validate client id, symbol, quantity and exchange id before
+   applying a snapshot. Set the exchange order id when attaching by client id.
+3. Apply matched snapshots through `FillReporter`: partial fills are reported
+   once by increment, and a terminal snapshot drives `filled`, `canceled`,
+   `rejected` or `failed` and expires a canceled remainder.
+4. Journal unknown exchange orders, local intents missing on the exchange,
+   mismatched order snapshots, and positions whose balances differ in either
+   direction from the risk book.
+5. Mark the run `clean` only when all of those sets are empty.
+6. If not clean, refuse submissions until the owner resolves it. There is no
    "ignore" flag.
+
+There is one-sided and two-sided balance reconciliation: a risk position may
+not be larger or smaller than the exchange balance beyond tolerance, and a
+non-quote balance with no risk position is unknown.
 
 ## Testing
 
@@ -363,7 +374,8 @@ open positions through the read-only `RiskService.positions()` and
   timeouts and duplicate submits.
 - Exact-phrase tests for `PLACE ORDER` and `FLATTEN NOW`.
 - Slippage, expiry, kill-switch and double-submit guards each have a test.
-- Reconciliation tests for matched, missing and unknown orders.
+- Reconciliation tests for matched, missing, mismatched and unknown orders,
+  terminal snapshot application, and two-sided balance mismatches.
 - One opt-in network contract test that only reads public data; no CI job ever
   uses real credentials.
 - Module coverage floor: 90%, with the adapter's real network code excluded and
