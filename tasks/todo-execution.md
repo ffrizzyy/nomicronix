@@ -128,6 +128,7 @@ submit a spot market order, poll to terminal and journal each transition.
 - [x] The exact phrase is the only accepted confirmation
 - [x] A duplicate submit reuses the client order id
 - [x] Kill switch and unclean reconciliation refuse submission
+- [x] Exchange symbol filters are validated before send; probe failures refuse
 - [x] A timeout leaves `submitted` and never auto-resubmits
 
 **Verification:** `uv run pytest tests/execution/test_submit.py`
@@ -224,6 +225,7 @@ paper-record gate.
 **Acceptance criteria:**
 - [x] No order, cancel or journal write happens, and no private probe runs
       without credentials
+- [x] Withdrawals and IP restriction are checked; an unreported IP flag warns
 - [x] Warnings (unreported permissions, missing server time) do not block;
       failures exit `2`
 - [x] The readiness report uses the same `--cash` as `submit`

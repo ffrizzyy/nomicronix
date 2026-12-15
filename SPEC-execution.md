@@ -106,9 +106,11 @@ These are the reason the module exists. Each is enforced, not documented away.
 7. **Trade-only keys.** Withdrawals must be disabled on the key. Startup reads
    the key's permissions where the exchange exposes them — Binance reports the
    dashboard switches on `GET /sapi/v1/account/apiRestrictions` — and refuses a
-   key that can withdraw. If that probe fails, the key is unverified and startup
-   refuses; a reminder is printed only when the exchange has no permission
-   endpoint at all.
+   key that can withdraw. The same payload's `ipRestrict` flag is enforced: an
+   explicit `false` refuses startup, and preflight fails on `false`, missing
+   credentials or probe errors and warns only when the exchange omits the flag.
+   If the permission probe fails, the key is unverified and startup refuses; a
+   reminder is printed only when the exchange has no permission endpoint at all.
 8. **Fail closed.** Unknown order status, unknown balance, failed reconciliation,
    missing credentials or a network error all stop the command. Nothing is
    treated as filled because it probably filled.
@@ -141,8 +143,11 @@ These are the reason the module exists. Each is enforced, not documented away.
 2. `submit --intent <id> --confirm "PLACE ORDER"` requires the exact phrase. Any
    other phrase is a typed error with exit `1`.
 3. Before the exchange call, evaluate the readiness gate, re-check the risk
-   status and re-fetch the ticker. A failed readiness report or a price beyond
-   the slippage ceiling is journaled and the order is not sent.
+   status and re-fetch the ticker. Fetch the symbol's exchange filters and
+   validate the approved quantity and current ask against them; a violation
+   rejects the intent with journaled reasons and never resizes it, while a
+   failed filter probe refuses without rejecting. A failed readiness report or
+   a price beyond the slippage ceiling is journaled and the order is not sent.
 4. Submit a **market** order with the intent's quantity and client order id.
    Market orders are used because a resting limit order can miss the move that
    created the signal; the slippage ceiling, not the order type, is the control.
@@ -206,7 +211,9 @@ A narrow protocol, implemented once for Binance through `ccxt`:
 class ExchangeAdapter(Protocol):
     def market_type(self) -> str: ...
     def fetch_ticker(self, symbol: str) -> Ticker: ...
+    def fetch_symbol_filters(self, symbol: str) -> SymbolFilters: ...
     def fetch_permissions(self) -> set[str]: ...
+    def fetch_ip_restriction(self) -> bool | None: ...
     def create_market_order(
         self, symbol: str, side: str, quantity: Decimal, client_order_id: str
     ) -> ExchangeOrder: ...
@@ -221,7 +228,11 @@ class ExchangeAdapter(Protocol):
   touch the network.
 - `build_adapter(config, require_private=...)` validates spot mode and clock skew;
   private commands additionally require environment credentials and refuse a key
-  that exposes `withdraw` permission.
+  that exposes `withdraw` permission or explicitly reports `ipRestrict = false`.
+- `fetch_symbol_filters` loads markets and maps `LOT_SIZE`, `MARKET_LOT_SIZE`,
+  `PRICE_FILTER` and `NOTIONAL` into `SymbolFilters`. A missing market or
+  unusable filter fails closed (`unknown_symbol` / `bad_market_filters`); `submit`
+  validates the approved quantity and current ask without quantizing.
 - `credentials_from_env` reads only `NOMICRONIX_BINANCE_API_KEY` and
   `NOMICRONIX_BINANCE_API_SECRET`; `masked_key` prints the last four characters.
 - `enableRateLimit = True`; retries are bounded and never retry a submit unless
@@ -241,10 +252,12 @@ Environment only:
 | `NOMICRONIX_BINANCE_API_KEY` | Trade-only key, withdrawals disabled |
 | `NOMICRONIX_BINANCE_API_SECRET` | Secret |
 
-The key must be IP-restricted to the host. The CLI never accepts keys as flags,
-never writes them to the config, and prints only the last four characters of the
-key when identifying it. Missing credentials are a configuration error before
-any order work begins.
+The key must be IP-restricted to the host. An explicit `ipRestrict = false` from
+the restrictions payload is refused at startup; an exchange that omits the flag
+is a warning and manual dashboard check in `preflight`. The CLI never accepts
+keys as flags, never writes them to the config, and prints only the last four
+characters of the key when identifying it. Missing credentials are a configuration
+error before any order work begins.
 
 ## CLI
 
@@ -322,12 +335,14 @@ require_kill_switch_clear = true
 Unknown keys, a non-spot `market_type`, `stage = "autonomous"` in this spec
 revision, negative bps, a non-positive timeout or step, and a `dry_run = false`
 file without an explicit `allow_live = true` are all rejected. `dry_run`
-defaults to `true`. The three instrument keys are execution-side defaults until
-live exchange filters are fetched, so keep them conservative.
+defaults to `true`. The three instrument keys are execution-side risk-check
+defaults. Live submission validates the approved quantity and current ask against
+the fetched exchange symbol filters and rejects a non-conforming intent instead
+of resizing it.
 
 ## Persistence
 
-One SQLite database at `data/execution.sqlite` (WAL):
+One SQLite database at `data/execution.sqlite` (WAL and a 30-second busy timeout):
 
 - `intents`: intent id (primary key), signal id, symbol, side, quantity, entry,
   stop, target, approved notional, timestamps, state, cumulative filled quantity,
@@ -400,8 +415,10 @@ non-quote balance with no risk position is unknown.
 - Partial fills are aggregated per exchange increment; execution stores the
   cumulative quantity and average and uses a durable fill key so a replay never
   reports a piece twice. The risk and execution writes remain separate commits.
-- The exchange's live symbol filters are not fetched yet; `quantity_step`,
-  `min_quantity` and `min_notional` in the config are authoritative.
+- Live symbol filters are validated before submission, not used to quantize: a
+  non-conforming approved intent is rejected for a fresh signal. Exchanges that
+  omit an IP-restriction flag still rely on the dashboard pin (`preflight`
+  warns).
 - No portfolio margin, OCO brackets or exchange-side stops; protective stops stay
   in `signal-delivery`/`risk-engine` until a later spec adds exchange stops.
 - No multi-account, sub-account or portfolio rebalancing support.
@@ -413,12 +430,12 @@ Built in `src/nomicronix/execution/`:
 
 | File | Responsibility |
 |---|---|
-| `models.py` | Intents, orders, tickers, events, reconciliation, fill reports, errors, exit codes |
+| `models.py` | Intents, orders, tickers, symbol filters, events, reconciliation, fill reports, errors, exit codes |
 | `config.py` | Strict TOML loading and the stage/`dry_run`/`allow_live` safety checks |
 | `store.py` | SQLite journal for intents, order snapshots and append-only events |
-| `adapter.py` | `ccxt` spot adapter, `FakeAdapter`, env credentials, spot/permission/skew checks |
+| `adapter.py` | `ccxt` spot adapter, `FakeAdapter`, env credentials, spot/permission/IP/skew checks, symbol filters |
 | `shadow.py` | Signal loading, risk re-check, expiry and slippage guards, intent creation |
-| `submit.py` | Live gates, readiness gate, reconciliation, market submit, polling, no auto-resubmit |
+| `submit.py` | Live gates, readiness gate, symbol-filter validation, reconciliation, market submit, polling, no auto-resubmit |
 | `fills.py` | Incremental fill aggregation and approval consumption/expiry |
 | `reconcile.py` | Order and balance comparison, mismatch journaling, exit `3` |
 | `flatten.py` | Cancel-all and close-all panic path, kill-switch safe |

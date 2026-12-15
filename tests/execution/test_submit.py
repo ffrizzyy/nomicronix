@@ -13,6 +13,7 @@ from nomicronix.execution.models import (
     OrderStatus,
     ReconciliationError,
     RiskRejected,
+    SymbolFilters,
     intent_id_for,
 )
 from tests.execution.fakes import NOW_MS, make_intent, make_order
@@ -165,6 +166,82 @@ def test_a_market_below_the_stop_is_rejected_before_any_order() -> None:
         assert harness.adapter.create_calls == []
         stored = harness.store.get_intent(intent.intent_id)
         assert stored is not None and stored.state is IntentState.REJECTED
+    finally:
+        harness.close()
+
+
+@pytest.mark.parametrize(
+    ("filter_kwargs", "ticker", "reason"),
+    [
+        ({"quantity_step": Decimal("0.3")}, None, "quantity_step"),
+        ({"min_quantity": Decimal("2")}, None, "min_quantity"),
+        ({"max_quantity": Decimal("0.5")}, None, "max_quantity"),
+        ({"min_notional": Decimal("200")}, None, "min_notional"),
+        (
+            {"price_step": Decimal("0.1")},
+            {"bid": "100.05", "ask": "100.15"},
+            "price_step",
+        ),
+        ({"min_price": Decimal("101")}, None, "min_price"),
+        ({"max_price": Decimal("100")}, None, "max_price"),
+    ],
+)
+def test_exchange_symbol_filters_reject_an_unsendable_intent(
+    filter_kwargs: dict[str, Decimal],
+    ticker: dict[str, str] | None,
+    reason: str,
+) -> None:
+    harness, _, intent = approved_harness()
+    try:
+        defaults: dict[str, Decimal] = {
+            "quantity_step": Decimal("0.00001"),
+            "min_quantity": Decimal("0.00001"),
+            "min_notional": Decimal("10"),
+        }
+        defaults.update(filter_kwargs)
+        filters = SymbolFilters(symbol="BTC/USDT", **defaults)
+        harness.adapter.symbol_filters["BTC/USDT"] = filters
+        if ticker is not None:
+            harness.adapter.set_ticker("BTC/USDT", at_ms=NOW_MS, **ticker)
+
+        with pytest.raises(RiskRejected) as caught:
+            harness.service.submit(intent.intent_id, PHRASE, live=True)
+
+        assert caught.value.code == "symbol_filters"
+        assert reason in str(caught.value)
+        assert harness.adapter.create_calls == []
+        stored = harness.store.get_intent(intent.intent_id)
+        assert stored is not None and stored.state is IntentState.REJECTED
+        rejected = [
+            event
+            for event in harness.store.events_for(intent.intent_id)
+            if str(event.event_type) == "rejected"
+        ]
+        assert rejected[-1].payload["reasons"] == [reason]
+    finally:
+        harness.close()
+
+
+def test_a_symbol_filter_probe_error_refuses_without_rejecting_the_intent() -> None:
+    harness, _, intent = approved_harness()
+    try:
+        harness.adapter.failures["fetch_symbol_filters"] = ExchangeError(
+            "offline", code="network_error"
+        )
+
+        with pytest.raises(ExchangeError) as caught:
+            harness.service.submit(intent.intent_id, PHRASE, live=True)
+
+        assert caught.value.code == "network_error"
+        assert harness.adapter.create_calls == []
+        stored = harness.store.get_intent(intent.intent_id)
+        assert stored is not None and stored.state is IntentState.AWAITING_APPROVAL
+        refusal = [
+            event
+            for event in harness.store.events_for(intent.intent_id)
+            if str(event.event_type) == "refused"
+        ]
+        assert refusal[-1].payload == {"reason": "symbol_filters", "detail": "network_error"}
     finally:
         harness.close()
 

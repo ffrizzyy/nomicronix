@@ -68,16 +68,16 @@ uv run python -m nomicronix.execution preflight --json
 ```
 
 It checks the three config switches (`dry_run`, `allow_live`, `stage`),
-credentials in the environment (masked), spot-only, key permissions when the
-exchange reports them, clock skew, and the readiness report. Exit `0` means every
-blocking check passed, `2` means at least one did not, and `1` means the config or
-input is invalid.
+credentials in the environment (masked), spot-only, key permissions and IP
+restriction when the exchange reports them, clock skew, and the readiness
+report. Exit `0` means every blocking check passed, `2` means at least one did
+not, and `1` means the config or input is invalid.
 
 A `[WARN]` check does not block: an exchange that does not expose permissions
-cannot be verified in code, and server time may be unavailable. Both stay manual
-dashboard checks. Preflight never places, cancels or changes an order and never
-writes the risk or execution journals. It does not run `reconcile`, which
-journals; run both before submitting.
+or an IP-restriction flag cannot be verified in code, and server time may be
+unavailable. Those stay manual dashboard checks. Preflight never places, cancels
+or changes an order and never writes the risk or execution journals. It does not
+run `reconcile`, which journals; run both before submitting.
 
 ### Key permissions
 
@@ -88,6 +88,13 @@ the dashboard switches: `enableWithdrawals` becomes `withdraw`,
 is refused before any order path is built. If the probe is unavailable the check
 is a warning, since no code can answer the question; if the probe *fails*, the
 check fails — an unverified key is not trusted with an order.
+
+The same payload carries `ipRestrict`. Preflight reports `ip-restriction`:
+`[PASS]` when the key is IP restricted, `[FAIL]` when it is explicitly false or
+the probe fails, and `[WARN]` only when the exchange client exposes no flag at
+all. Startup (`build_adapter`) refuses an explicitly unrestricted key before any
+private command path; an exchange that omits the flag remains a manual dashboard
+check.
 
 ### When the trading API is blocked
 
@@ -117,11 +124,12 @@ export NOMICRONIX_BINANCE_API_SECRET=...
 ```
 
 Use a **trade-only** key with withdrawals disabled, restricted to the host's IP.
-When the exchange exposes permissions, startup refuses a key that can withdraw;
-when the probe fails, startup refuses too, because the key is unverified. Only
-when the exchange exposes no permission endpoint at all does the CLI fall back to
-printing a trade-only reminder on every private command. Only the last four
-characters of the key are ever shown.
+When the exchange exposes permissions, startup refuses a key that can withdraw
+or explicitly reports `ipRestrict = false`; when the probe fails, startup
+refuses too, because the key is unverified. Only when the exchange exposes no
+permission endpoint at all does the CLI fall back to printing a trade-only
+reminder on every private command. Only the last four characters of the key are
+ever shown.
 
 Public commands (`shadow`, `status`, `show`) need no credentials. `preflight`
 also runs without them, reporting the missing key as a blocking check instead of
@@ -211,9 +219,14 @@ The loader rejects unknown keys or tables, a non-spot `market_type`,
 `stage = "autonomous"`, negative numbers, a non-positive timeout or step, and
 `dry_run = false` without `allow_live = true`.
 
-The three instrument keys are execution defaults; the live exchange filters are
-not fetched yet, so keep them conservative or pass symbol-specific values in a
-private config.
+The three instrument keys remain execution-side defaults for risk checks. Before
+a live order is sent, `submit` fetches the exchange's symbol filters (`LOT_SIZE`,
+`MARKET_LOT_SIZE`, `PRICE_FILTER`, `NOTIONAL`) and validates the approved
+quantity and current ask against them. An unsendable intent is rejected and
+journaled with the failing reasons (`min_quantity`, `max_quantity`,
+`quantity_step`, `min_notional`, `min_price`, `max_price`, `price_step`); the
+approved size is never silently changed. If the filter probe fails or reports no
+usable filter, submission is refused and the intent stays awaiting approval.
 
 ## Order flow
 
@@ -223,10 +236,10 @@ private config.
    stop/target and slippage guards, and writes the intent with the exact
    approved quantity.
 3. `submit` first checks readiness, then re-fetches the ticker, re-checks the
-   stop/target and slippage guards, re-marks risk, reconciles, and sends a
-   **spot market** order whose client order id is a deterministic `nx-` plus a
-   truncated SHA-256 digest of the signal id (at most 36 characters, the Binance
-   limit).
+   stop/target and slippage guards, validates the quantity and ask against the
+   exchange symbol filters, re-marks risk, reconciles, and sends a **spot market**
+   order whose client order id is a deterministic `nx-` plus a truncated SHA-256
+   digest of the signal id (at most 36 characters, the Binance limit).
 4. It polls until terminal or `order_timeout_ms`. A timeout leaves the intent
    `submitted`; `reconcile` then matches it by client id, attaches the exchange
    order id when it can, applies the exchange snapshot to the journal and risk
@@ -285,7 +298,7 @@ An unclean report exits `3` and blocks submissions. Mismatches are journaled as
 
 ## Persistence
 
-One SQLite database at `data/execution.sqlite` (WAL):
+One SQLite database at `data/execution.sqlite` (WAL and a 30-second busy timeout):
 
 - `intents`: intent id, signal id, symbol, side, quantity, entry/stop/target,
   approved notional, timestamps, state, cumulative filled quantity and average.
@@ -312,17 +325,19 @@ The opt-in contract test reads a public ticker and cannot place an order.
 - Binance through `ccxt`, spot, long only, market orders only.
 - One symbol per signal; no OCO brackets, exchange-side stops or portfolio
   rebalancing.
-- The exchange's live symbol filters are not fetched yet; the config's
-  `quantity_step`, `min_quantity` and `min_notional` are authoritative.
+- `submit` validates the exchange's live symbol filters but does not quantize:
+  an intent whose approved quantity or the current ask violates a filter is
+  rejected for a fresh signal rather than resized.
 - `reconcile` validates and applies visible exchange snapshots, including
   terminal fills and cancels. An unknown non-open outcome stays manual and is
   never auto-resubmitted.
 - Fill reporting to `risk-engine` and the execution journal use separate SQLite
   transactions. The durable fill key makes a replay safe, but the two writes
   remain separate commits.
-- `preflight` verifies withdrawals are disabled through Binance's account
-  restrictions endpoint. IP restriction is reported by the exchange but not
-  enforced by this code, so the dashboard pin remains a manual check. If the
-  permission probe fails, the key is unverified and preflight blocks.
+- `preflight` verifies withdrawals are disabled and IP restriction through
+  Binance's account restrictions endpoint. An explicit `ipRestrict = false`
+  blocks preflight and startup; an exchange that omits the flag is a warning and
+  stays a manual dashboard check. If the permission probe fails, the key is
+  unverified and preflight blocks.
 - Stage 3 autonomy is out of scope.
 - Live trading is never risk-free. Nothing here is a profit guarantee.

@@ -10,6 +10,7 @@ from nomicronix.execution.models import (
     IntentState,
     OrderIntent,
     OrderStatus,
+    SymbolFilters,
     Ticker,
     intent_id_for,
 )
@@ -85,10 +86,18 @@ def make_order(
 class FakeAdapter:
     """Scripted exchange adapter. Never touches the network."""
 
-    def __init__(self, *, market_type: str = "spot", permissions: set[str] | None = None):
+    def __init__(
+        self,
+        *,
+        market_type: str = "spot",
+        permissions: set[str] | None = None,
+        ip_restricted: bool | None = True,
+    ):
         self._market_type = market_type
         self._permissions = set() if permissions is None else set(permissions)
+        self.ip_restricted = ip_restricted
         self.tickers: dict[str, Ticker] = {}
+        self.symbol_filters: dict[str, SymbolFilters] = {}
         self.orders: dict[str, ExchangeOrder] = {}
         self.by_exchange_id: dict[str, ExchangeOrder] = {}
         self.balance_map: dict[str, Decimal] = {}
@@ -135,10 +144,28 @@ class FakeAdapter:
             raise ExchangeError(f"no ticker for {symbol}", code="missing_ticker")
         return ticker
 
+    def fetch_symbol_filters(self, symbol: str) -> SymbolFilters:
+        self.public_calls.append(f"fetch_symbol_filters:{symbol}")
+        self._fail("fetch_symbol_filters")
+        filters = self.symbol_filters.get(symbol)
+        if filters is not None:
+            return filters
+        return SymbolFilters(
+            symbol=symbol,
+            quantity_step=Decimal("0.00001"),
+            min_quantity=Decimal("0.00001"),
+            min_notional=Decimal("10"),
+        )
+
     def fetch_permissions(self) -> set[str]:
         self.private_calls.append("fetch_permissions")
         self._fail("fetch_permissions")
         return set(self._permissions)
+
+    def fetch_ip_restriction(self) -> bool | None:
+        self.private_calls.append("fetch_ip_restriction")
+        self._fail("fetch_ip_restriction")
+        return self.ip_restricted
 
     def create_market_order(
         self, symbol: str, side: str, quantity: Decimal, client_order_id: str

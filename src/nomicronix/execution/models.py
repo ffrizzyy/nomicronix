@@ -231,6 +231,68 @@ class Ticker:
 
 
 @dataclass(frozen=True, slots=True)
+class SymbolFilters:
+    """Exchange trading rules for one symbol, validated before a live order."""
+
+    symbol: str
+    quantity_step: Decimal
+    min_quantity: Decimal
+    max_quantity: Decimal | None = None
+    min_notional: Decimal = Decimal(0)
+    price_step: Decimal | None = None
+    min_price: Decimal | None = None
+    max_price: Decimal | None = None
+
+    def __post_init__(self) -> None:
+        if not self.symbol.strip():
+            raise ValueError("filters symbol must not be empty")
+        for name in ("quantity_step", "min_quantity", "min_notional"):
+            value = getattr(self, name)
+            if not value.is_finite():
+                raise ValueError(f"{name} must be finite")
+        _positive("quantity_step", self.quantity_step)
+        if self.min_quantity < 0:
+            raise ValueError("min_quantity must not be negative")
+        if self.min_notional < 0:
+            raise ValueError("min_notional must not be negative")
+        if self.max_quantity is not None:
+            if not self.max_quantity.is_finite() or self.max_quantity <= 0:
+                raise ValueError("max_quantity must be finite and positive")
+            if self.max_quantity < self.min_quantity:
+                raise ValueError("max_quantity must not be below min_quantity")
+        for name in ("price_step", "min_price", "max_price"):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            if not value.is_finite() or value <= 0:
+                raise ValueError(f"{name} must be finite and positive")
+        if (
+            self.min_price is not None
+            and self.max_price is not None
+            and self.max_price < self.min_price
+        ):
+            raise ValueError("max_price must not be below min_price")
+
+    def violations(self, quantity: Decimal, price: Decimal) -> tuple[str, ...]:
+        reasons: list[str] = []
+        if quantity < self.min_quantity:
+            reasons.append("min_quantity")
+        if self.max_quantity is not None and quantity > self.max_quantity:
+            reasons.append("max_quantity")
+        if quantity % self.quantity_step != 0:
+            reasons.append("quantity_step")
+        if self.min_notional > 0 and quantity * price < self.min_notional:
+            reasons.append("min_notional")
+        if self.price_step is not None and price % self.price_step != 0:
+            reasons.append("price_step")
+        if self.min_price is not None and price < self.min_price:
+            reasons.append("min_price")
+        if self.max_price is not None and price > self.max_price:
+            reasons.append("max_price")
+        return tuple(reasons)
+
+
+@dataclass(frozen=True, slots=True)
 class ExchangeOrder:
     """The exchange's view of one order."""
 

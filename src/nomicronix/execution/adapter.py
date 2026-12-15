@@ -18,6 +18,7 @@ from nomicronix.execution.models import (
     ExchangeError,
     ExchangeOrder,
     OrderStatus,
+    SymbolFilters,
     Ticker,
     utc_now_ms,
 )
@@ -51,7 +52,11 @@ class ExchangeAdapter(Protocol):
 
     def fetch_ticker(self, symbol: str) -> Ticker: ...
 
+    def fetch_symbol_filters(self, symbol: str) -> SymbolFilters: ...
+
     def fetch_permissions(self) -> set[str]: ...
+
+    def fetch_ip_restriction(self) -> bool | None: ...
 
     def create_market_order(
         self, symbol: str, side: str, quantity: Decimal, client_order_id: str
@@ -120,6 +125,25 @@ class CcxtAdapter:
             at_ms=int(raw.get("timestamp") or utc_now_ms()),
         )
 
+    def fetch_symbol_filters(self, symbol: str) -> SymbolFilters:
+        """Read the exchange's quantity and price rules for one symbol.
+
+        Binance exposes them in ``info.filters`` (``LOT_SIZE``,
+        ``MARKET_LOT_SIZE``, ``PRICE_FILTER`` and ``NOTIONAL``). A market with
+        no usable filters fails closed instead of guessing.
+        """
+        try:
+            load_markets = getattr(self._client, "load_markets", None)
+            markets = (
+                load_markets() if callable(load_markets) else getattr(self._client, "markets", None)
+            )
+        except Exception as exc:
+            raise _map_error(exc, "load_markets") from exc
+        market = markets.get(symbol) if isinstance(markets, dict) else None
+        if not isinstance(market, dict):
+            raise ExchangeError(f"exchange has no market {symbol!r}", code="unknown_symbol")
+        return _filters_from_market(symbol, market)
+
     def fetch_permissions(self) -> set[str]:
         """Report what the key may do, so a withdrawal key is refused outright.
 
@@ -152,19 +176,33 @@ class CcxtAdapter:
             return set()
         return {str(value).lower() for value in values}
 
-    def _dashboard_permissions(self) -> set[str]:
+    def _dashboard_restrictions(self) -> dict[str, Any] | None:
         method = _restriction_method(self._client)
         if method is None:
-            return set()
+            return None
         try:
             raw = method()
         except Exception as exc:
             import ccxt
 
             if isinstance(exc, ccxt.NotSupported):
-                return set()
+                return None
             raise _map_error(exc, "account_restrictions") from exc
-        return _permissions_from_restrictions(raw)
+        if not isinstance(raw, dict):
+            return None
+        data = raw.get("info")
+        return data if isinstance(data, dict) else raw
+
+    def _dashboard_permissions(self) -> set[str]:
+        data = self._dashboard_restrictions()
+        return set() if data is None else _permissions_from_restrictions(data)
+
+    def fetch_ip_restriction(self) -> bool | None:
+        """Whether the key is IP-restricted, or None if the exchange omits it."""
+        data = self._dashboard_restrictions()
+        if data is None:
+            return None
+        return _bool_from_restriction(data.get("ipRestrict"))
 
     def create_market_order(
         self, symbol: str, side: str, quantity: Decimal, client_order_id: str
@@ -319,6 +357,125 @@ def _map_error(exc: Exception, operation: str) -> ExchangeError:
     return ExchangeError(f"{operation} failed: {_redact(str(exc))}", code=code)
 
 
+def _filter_decimal(
+    item: dict[str, Any], key: str, symbol: str, filter_name: str
+) -> Decimal | None:
+    raw = item.get(key)
+    if raw is None or raw == "":
+        return None
+    try:
+        value = Decimal(str(raw))
+    except ArithmeticError as exc:
+        raise ExchangeError(
+            f"{filter_name}.{key} for {symbol} is not a decimal number",
+            code="bad_market_filters",
+        ) from exc
+    if not value.is_finite() or value < 0:
+        raise ExchangeError(
+            f"{filter_name}.{key} for {symbol} is invalid",
+            code="bad_market_filters",
+        )
+    return value
+
+
+def _filters_from_market(symbol: str, market: dict[str, Any]) -> SymbolFilters:
+    info = market.get("info")
+    raw_filters = info.get("filters") if isinstance(info, dict) else None
+    by_type: dict[str, dict[str, Any]] = {}
+    if isinstance(raw_filters, list):
+        for item in raw_filters:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("filterType")
+            if isinstance(name, str) and name:
+                by_type.setdefault(name.upper(), item)
+
+    lot = by_type.get("LOT_SIZE", {})
+    market_lot = by_type.get("MARKET_LOT_SIZE", {})
+    price_filter = by_type.get("PRICE_FILTER", {})
+    notional_filter = by_type.get("NOTIONAL", by_type.get("MIN_NOTIONAL", {}))
+
+    steps = [
+        value
+        for value in (
+            _filter_decimal(market_lot, "stepSize", symbol, "MARKET_LOT_SIZE"),
+            _filter_decimal(lot, "stepSize", symbol, "LOT_SIZE"),
+        )
+        if value is not None and value > 0
+    ]
+    if not steps:
+        raise ExchangeError(
+            f"market {symbol} does not report a positive quantity step",
+            code="bad_market_filters",
+        )
+    quantity_step = steps[0]
+
+    minimums = [
+        value
+        for value in (
+            _filter_decimal(lot, "minQty", symbol, "LOT_SIZE"),
+            _filter_decimal(market_lot, "minQty", symbol, "MARKET_LOT_SIZE"),
+        )
+        if value is not None
+    ]
+    min_quantity = max(minimums, default=Decimal(0))
+
+    maximums = [
+        value
+        for value in (
+            _filter_decimal(lot, "maxQty", symbol, "LOT_SIZE"),
+            _filter_decimal(market_lot, "maxQty", symbol, "MARKET_LOT_SIZE"),
+        )
+        if value is not None and value > 0
+    ]
+    max_quantity = min(maximums) if maximums else None
+
+    notions = [
+        value
+        for name, item in (
+            ("NOTIONAL", notional_filter),
+            ("MIN_NOTIONAL", by_type.get("MIN_NOTIONAL")),
+        )
+        if item is not None
+        for value in (_filter_decimal(item, "minNotional", symbol, name),)
+        if value is not None
+    ]
+    min_notional = max(notions, default=Decimal(0))
+
+    tick_sizes = [
+        value
+        for value in (_filter_decimal(price_filter, "tickSize", symbol, "PRICE_FILTER"),)
+        if value is not None and value > 0
+    ]
+    price_step = tick_sizes[0] if tick_sizes else None
+
+    min_prices = [
+        value
+        for value in (_filter_decimal(price_filter, "minPrice", symbol, "PRICE_FILTER"),)
+        if value is not None and value > 0
+    ]
+    max_prices = [
+        value
+        for value in (_filter_decimal(price_filter, "maxPrice", symbol, "PRICE_FILTER"),)
+        if value is not None and value > 0
+    ]
+    try:
+        return SymbolFilters(
+            symbol=symbol,
+            quantity_step=quantity_step,
+            min_quantity=min_quantity,
+            max_quantity=max_quantity,
+            min_notional=min_notional,
+            price_step=price_step,
+            min_price=min_prices[0] if min_prices else None,
+            max_price=max_prices[0] if max_prices else None,
+        )
+    except ValueError as exc:
+        raise ExchangeError(
+            f"market {symbol} has invalid filters: {exc}", code="bad_market_filters"
+        ) from exc
+
+
 def _restriction_method(client: Any) -> Any:
     """The signed account-restrictions call, in either ccxt naming style."""
     for name in (
@@ -329,6 +486,18 @@ def _restriction_method(client: Any) -> Any:
         method = getattr(client, name, None)
         if callable(method):
             return method
+    return None
+
+
+def _bool_from_restriction(value: Any) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text == "true":
+            return True
+        if text == "false":
+            return False
     return None
 
 
@@ -408,6 +577,11 @@ def build_adapter(config: ExecutionConfig, *, require_private: bool) -> CcxtAdap
         permissions = adapter.fetch_permissions()
         if permissions & {"withdraw", "withdrawal"}:
             raise CredentialError("the exchange key can withdraw; use a trade-only key")
+        if adapter.fetch_ip_restriction() is False:
+            raise CredentialError(
+                "the exchange key is not restricted to this host's IP; pin the IP in the "
+                "exchange dashboard"
+            )
         server_time = adapter.server_time_ms()
         if server_time is not None:
             skew = abs(server_time - utc_now_ms())

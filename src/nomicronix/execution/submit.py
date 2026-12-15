@@ -34,6 +34,7 @@ from nomicronix.execution.models import (
     Reconciliation,
     ReconciliationError,
     RiskRejected,
+    SymbolFilters,
     Ticker,
 )
 from nomicronix.execution.shadow import slippage_bps
@@ -100,6 +101,42 @@ class Submitter:
             ),
         )
         raise RiskRejected(f"intent rejected: {reason}", code=reason)
+
+    def _reject_filters(
+        self,
+        intent: OrderIntent,
+        now_ms: int,
+        ticker: Ticker,
+        filters: SymbolFilters,
+        reasons: tuple[str, ...],
+    ) -> NoReturn:
+        self._store.update_intent(
+            intent.intent_id,
+            state=IntentState.REJECTED,
+            event=OrderEvent(
+                intent.intent_id,
+                EventType.REJECTED,
+                now_ms,
+                {
+                    "reasons": list(reasons),
+                    "quantity": str(intent.quantity),
+                    "ask": str(ticker.ask),
+                    "quantity_step": str(filters.quantity_step),
+                    "min_quantity": str(filters.min_quantity),
+                    "max_quantity": (
+                        None if filters.max_quantity is None else str(filters.max_quantity)
+                    ),
+                    "min_notional": str(filters.min_notional),
+                    "price_step": (None if filters.price_step is None else str(filters.price_step)),
+                    "min_price": None if filters.min_price is None else str(filters.min_price),
+                    "max_price": None if filters.max_price is None else str(filters.max_price),
+                },
+            ),
+        )
+        raise RiskRejected(
+            "intent rejected: exchange symbol filters: " + ", ".join(reasons),
+            code="symbol_filters",
+        )
 
     def _check_readiness(self, intent: OrderIntent, now_ms: int) -> None:
         """Fail closed unless the paper record meets the promotion criteria.
@@ -196,6 +233,20 @@ class Submitter:
             self._reject(intent, now, "target_reached")
         if slippage_bps(intent.entry_price, ticker.ask) > Decimal(self._config.max_slippage_bps):
             self._reject(intent, now, "slippage")
+
+        try:
+            filters = adapter.fetch_symbol_filters(intent.symbol)
+        except ExchangeError as exc:
+            self._journal(
+                intent,
+                EventType.REFUSED,
+                now,
+                {"reason": "symbol_filters", "detail": exc.code},
+            )
+            raise
+        reasons = filters.violations(intent.quantity, ticker.ask)
+        if reasons:
+            self._reject_filters(intent, now, ticker, filters, reasons)
 
         self._risk.mark({intent.symbol: ticker.last}, now_ms=now)
         status = self._risk.status(now_ms=now)

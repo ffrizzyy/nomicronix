@@ -110,6 +110,56 @@ def test_a_withdrawal_key_blocks() -> None:
     assert check_status(report, "key-permissions") == FAIL
 
 
+def test_an_unrestricted_key_blocks() -> None:
+    report = evaluate_preflight(
+        live_config(),
+        key_present=True,
+        key_hint="***1234",
+        adapter=FakeAdapter(permissions={"read"}, ip_restricted=False),
+        readiness=ready_report(),
+        now_ms=NOW_MS,
+    )
+
+    assert report.ready is False
+    assert check_status(report, "ip-restriction") == FAIL
+    assert "not IP restricted" in report.render()
+
+
+def test_unknown_ip_restriction_only_warns() -> None:
+    report = evaluate_preflight(
+        live_config(),
+        key_present=True,
+        key_hint="***1234",
+        adapter=FakeAdapter(permissions={"read"}, ip_restricted=None),
+        readiness=ready_report(),
+        now_ms=NOW_MS,
+    )
+
+    assert report.ready is True
+    assert check_status(report, "ip-restriction") == WARN
+
+
+def test_an_ip_restriction_probe_error_blocks() -> None:
+    adapter = FakeAdapter(permissions={"read"})
+    adapter.failures["fetch_ip_restriction"] = ExchangeError(
+        "fetch_permissions failed: offline", code="network_error"
+    )
+
+    report = evaluate_preflight(
+        live_config(),
+        key_present=True,
+        key_hint="***1234",
+        adapter=adapter,
+        readiness=ready_report(),
+        now_ms=NOW_MS,
+    )
+
+    assert report.ready is False
+    detail = next(check.detail for check in report.checks if check.name == "ip-restriction")
+    assert check_status(report, "ip-restriction") == FAIL
+    assert "network_error" in detail
+
+
 def test_unreported_permissions_only_warn() -> None:
     report = evaluate_preflight(
         live_config(),
@@ -223,7 +273,13 @@ def test_missing_credentials_and_adapter_block() -> None:
     )
 
     assert report.ready is False
-    for name in ("credentials", "spot-market", "key-permissions", "clock-skew"):
+    for name in (
+        "credentials",
+        "spot-market",
+        "key-permissions",
+        "ip-restriction",
+        "clock-skew",
+    ):
         assert check_status(report, name) == FAIL
 
 
@@ -279,7 +335,27 @@ def test_cli_preflight_is_ready_exit_zero(
     assert payload["ready"] is True
     assert payload["kind"] == "execution-preflight"
     assert {check["status"] for check in payload["checks"]} == {PASS}
-    assert fake.private_calls == ["fetch_permissions"]
+    assert fake.private_calls == ["fetch_permissions", "fetch_ip_restriction"]
+
+
+def test_cli_preflight_reports_an_unrestricted_key_exit_two(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    config = tmp_path / "execution.toml"
+    config.write_text(LIVE_CONFIG, encoding="utf-8")
+    fake = install_adapter(monkeypatch, CurrentClockFake(permissions={"read"}, ip_restricted=False))
+    monkeypatch.setenv("NOMICRONIX_BINANCE_API_KEY", "test-key-1234")
+    monkeypatch.setenv("NOMICRONIX_BINANCE_API_SECRET", "test-secret")
+    monkeypatch.setattr(cli, "evaluate_readiness", lambda *a, **k: ready_report())
+
+    code = cli.main(["preflight", *storage(tmp_path), "--config", str(config), "--json"])
+
+    payload = json.loads(capsys.readouterr().out)
+    assert code == 2
+    assert payload["ready"] is False
+    check = next(item for item in payload["checks"] if item["name"] == "ip-restriction")
+    assert check["status"] == FAIL
+    assert fake.private_calls == ["fetch_permissions", "fetch_ip_restriction"]
 
 
 def test_cli_preflight_without_credentials_exits_two(

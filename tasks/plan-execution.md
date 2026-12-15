@@ -78,9 +78,11 @@ Arrow direction is the build order. The fake adapter mirrors the real one.
 - Checkpoint: no private adapter method is called in shadow mode.
 
 ### Phase 3: human-approved submission
-- Exact-phrase approval, four live switches, submit/poll/cancel, fill reporting.
-- Checkpoint: double submit, stale intent, kill switch and slippage each refuse
-  with the right exit code; partial fills follow the risk v1.1 contract.
+- Exact-phrase approval, four live switches, submit/poll/cancel, exchange symbol
+  filter validation, fill reporting.
+- Checkpoint: double submit, stale intent, kill switch, slippage and symbol
+  filters each refuse with the right exit code; partial fills follow the risk
+  v1.1 contract.
 
 ### Phase 4: reconciliation and flatten
 - Compare orders and balances, journal mismatches, refuse trading when unclean.
@@ -94,8 +96,8 @@ Arrow direction is the build order. The fake adapter mirrors the real one.
 - Checkpoint: full offline suite, 90% module coverage, offline fake only.
 
 ### Phase 6: read-only preflight
-- One report for the config switches, credentials, spot-only, key permissions,
-  clock skew and the paper-record gate.
+- One report for the config switches, credentials, spot-only, key permissions
+  and IP restriction, clock skew and the paper-record gate.
 - Checkpoint: no order path or journal write; warnings do not block; failures
   exit `2`; JSON output is deterministic.
 

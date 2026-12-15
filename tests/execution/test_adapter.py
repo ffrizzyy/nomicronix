@@ -16,7 +16,13 @@ from nomicronix.execution.adapter import (
     masked_key,
 )
 from nomicronix.execution.config import ExecutionConfig
-from nomicronix.execution.models import CredentialError, ExchangeError, OrderStatus, utc_now_ms
+from nomicronix.execution.models import (
+    CredentialError,
+    ExchangeError,
+    OrderStatus,
+    SymbolFilters,
+    utc_now_ms,
+)
 from tests.execution.fakes import NOW_MS, FakeAdapter, make_order
 
 
@@ -32,6 +38,38 @@ class FakeClient:
         self.account_restrictions: dict[str, object] | None = None
         self.options: dict[str, object] = {"defaultType": "spot"}
         self.time_ms: int | None = NOW_MS
+        self.markets: dict[str, dict[str, object]] = {
+            "BTC/USDT": {
+                "symbol": "BTC/USDT",
+                "info": {
+                    "filters": [
+                        {
+                            "filterType": "LOT_SIZE",
+                            "minQty": "0.00001",
+                            "maxQty": "9000",
+                            "stepSize": "0.00001",
+                        },
+                        {
+                            "filterType": "MARKET_LOT_SIZE",
+                            "minQty": "0",
+                            "maxQty": "120",
+                            "stepSize": "0",
+                        },
+                        {
+                            "filterType": "PRICE_FILTER",
+                            "minPrice": "0.01",
+                            "maxPrice": "1000000",
+                            "tickSize": "0.01",
+                        },
+                        {
+                            "filterType": "NOTIONAL",
+                            "minNotional": "10",
+                            "applyMinToMarket": True,
+                        },
+                    ]
+                },
+            }
+        }
         self.balance = {
             "BTC": {"free": 0.5, "used": 0.0, "total": 0.5},
             "USDT": {"free": 400.0, "used": 0.0, "total": 400.0},
@@ -130,6 +168,11 @@ class FakeClient:
             raise ccxt.NotSupported("time is not exposed")
         return self.time_ms
 
+    def load_markets(self) -> dict[str, dict[str, object]]:
+        self._raise("load_markets")
+        self.calls.append(("load_markets",))
+        return self.markets
+
 
 def adapter(client: FakeClient | None = None) -> CcxtAdapter:
     return CcxtAdapter("binance", client=client or FakeClient())
@@ -165,6 +208,100 @@ def test_ticker_is_converted_to_decimal() -> None:
     assert ticker.ask == Decimal("100.2")
     assert ticker.last == Decimal("100.15")
     assert ticker.at_ms == NOW_MS
+
+
+def test_symbol_filters_are_read_from_exchange_info() -> None:
+    filters = adapter().fetch_symbol_filters("BTC/USDT")
+    assert filters == SymbolFilters(
+        symbol="BTC/USDT",
+        quantity_step=Decimal("0.00001"),
+        min_quantity=Decimal("0.00001"),
+        max_quantity=Decimal("120"),
+        min_notional=Decimal("10"),
+        price_step=Decimal("0.01"),
+        min_price=Decimal("0.01"),
+        max_price=Decimal("1000000"),
+    )
+
+
+def test_a_positive_market_lot_step_takes_precedence() -> None:
+    client = FakeClient()
+    client.markets["BTC/USDT"] = {
+        "info": {
+            "filters": [
+                {
+                    "filterType": "LOT_SIZE",
+                    "minQty": "0.001",
+                    "maxQty": "9000",
+                    "stepSize": "0.001",
+                },
+                {
+                    "filterType": "MARKET_LOT_SIZE",
+                    "minQty": "0.005",
+                    "maxQty": "500",
+                    "stepSize": "0.005",
+                },
+            ]
+        }
+    }
+    filters = adapter(client).fetch_symbol_filters("BTC/USDT")
+    assert filters.quantity_step == Decimal("0.005")
+    assert filters.min_quantity == Decimal("0.005")
+    assert filters.max_quantity == Decimal("500")
+    assert filters.min_notional == Decimal("0")
+
+
+def test_symbol_filters_fail_closed_when_missing_or_malformed() -> None:
+    missing_market = FakeClient()
+    missing_market.markets = {}
+    with pytest.raises(ExchangeError) as caught:
+        adapter(missing_market).fetch_symbol_filters("BTC/USDT")
+    assert caught.value.code == "unknown_symbol"
+
+    missing_filters = FakeClient()
+    missing_filters.markets["BTC/USDT"] = {"info": {"filters": []}}
+    with pytest.raises(ExchangeError) as caught:
+        adapter(missing_filters).fetch_symbol_filters("BTC/USDT")
+    assert caught.value.code == "bad_market_filters"
+
+    bad_decimal = FakeClient()
+    bad_decimal.markets["BTC/USDT"] = {
+        "info": {
+            "filters": [
+                {"filterType": "LOT_SIZE", "stepSize": "not-a-number"},
+            ]
+        }
+    }
+    with pytest.raises(ExchangeError) as caught:
+        adapter(bad_decimal).fetch_symbol_filters("BTC/USDT")
+    assert caught.value.code == "bad_market_filters"
+
+    contradictory = FakeClient()
+    contradictory.markets["BTC/USDT"] = {
+        "info": {
+            "filters": [
+                {"filterType": "LOT_SIZE", "minQty": "5", "maxQty": "1", "stepSize": "1"},
+            ]
+        }
+    }
+    with pytest.raises(ExchangeError) as caught:
+        adapter(contradictory).fetch_symbol_filters("BTC/USDT")
+    assert caught.value.code == "bad_market_filters"
+
+
+def test_symbol_filter_load_errors_are_mapped() -> None:
+    client = FakeClient()
+    client.raise_on["load_markets"] = ccxt.NetworkError("offline")
+    with pytest.raises(ExchangeError) as caught:
+        adapter(client).fetch_symbol_filters("BTC/USDT")
+    assert caught.value.code == "network_error"
+
+
+def test_fake_adapter_reports_default_filters_and_records_the_call() -> None:
+    fake = FakeAdapter()
+    filters = fake.fetch_symbol_filters("BTC/USDT")
+    assert filters.quantity_step == Decimal("0.00001")
+    assert fake.public_calls == ["fetch_symbol_filters:BTC/USDT"]
 
 
 def test_create_market_order_uses_the_client_order_id() -> None:
@@ -435,6 +572,37 @@ def test_a_restrictions_probe_error_is_not_reported_as_unverifiable() -> None:
     assert caught.value.code == "network_error"
 
 
+def test_ip_restriction_is_read_from_dashboard_restrictions() -> None:
+    for raw, expected in ((True, True), (False, False), ("true", True), ("false", False)):
+        client = FakeClient()
+        client.account_restrictions = {"ipRestrict": raw}
+        assert adapter(client).fetch_ip_restriction() is expected
+
+    missing = FakeClient()
+    missing.account_restrictions = {"enableReading": True}
+    assert adapter(missing).fetch_ip_restriction() is None
+
+    malformed = FakeClient()
+    malformed.account_restrictions = {"ipRestrict": "sometimes"}
+    assert adapter(malformed).fetch_ip_restriction() is None
+
+    client = FakeClient()
+    assert adapter(client).fetch_ip_restriction() is None
+
+    class NoRestrictions:
+        pass
+
+    assert CcxtAdapter("binance", client=NoRestrictions()).fetch_ip_restriction() is None
+
+
+def test_ip_restriction_probe_errors_fail_closed() -> None:
+    client = FakeClient()
+    client.raise_on["account_restrictions"] = ccxt.NetworkError("offline")
+    with pytest.raises(ExchangeError) as caught:
+        adapter(client).fetch_ip_restriction()
+    assert caught.value.code == "network_error"
+
+
 def test_every_adapter_operation_maps_network_errors() -> None:
     client = FakeClient()
     client.raise_on.update(
@@ -646,6 +814,24 @@ def test_build_adapter_rejects_a_key_that_can_withdraw(
     client = FakeClient()
     install_exchange(monkeypatch, client)
     with pytest.raises(CredentialError, match="trade-only"):
+        build_adapter(ExecutionConfig(), require_private=True)
+
+
+def test_build_adapter_rejects_a_key_without_ip_restriction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NOMICRONIX_BINANCE_API_KEY", "abcd1234")
+    monkeypatch.setenv("NOMICRONIX_BINANCE_API_SECRET", "shh")
+    client = FakeClient()
+    client.permissions = {"spot"}
+    client.account_restrictions = {
+        "ipRestrict": False,
+        "enableReading": True,
+        "enableSpotAndMarginTrading": True,
+        "enableWithdrawals": False,
+    }
+    install_exchange(monkeypatch, client)
+    with pytest.raises(CredentialError, match="IP"):
         build_adapter(ExecutionConfig(), require_private=True)
 
 

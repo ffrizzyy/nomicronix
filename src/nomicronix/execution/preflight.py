@@ -185,6 +185,49 @@ def _key_permissions(adapter: ExchangeAdapter | None, *, key_present: bool) -> P
     )
 
 
+def _ip_restriction(adapter: ExchangeAdapter | None, *, key_present: bool) -> PreflightCheck:
+    if not key_present:
+        return PreflightCheck(
+            name="ip-restriction",
+            status=FAIL,
+            detail="not checked: credentials are missing",
+        )
+    if adapter is None:
+        return PreflightCheck(
+            name="ip-restriction",
+            status=FAIL,
+            detail="not checked: the exchange adapter is unavailable",
+        )
+    try:
+        restricted = adapter.fetch_ip_restriction()
+    except Exception as exc:
+        return PreflightCheck(
+            name="ip-restriction",
+            status=FAIL,
+            detail=_error_detail("could not read the key's IP restriction", exc),
+        )
+    if restricted is True:
+        return PreflightCheck(
+            name="ip-restriction",
+            status=PASS,
+            detail="the key is restricted to pinned host IPs",
+        )
+    if restricted is False:
+        return PreflightCheck(
+            name="ip-restriction",
+            status=FAIL,
+            detail="the key is not IP restricted; pin the host IP in the exchange dashboard",
+        )
+    return PreflightCheck(
+        name="ip-restriction",
+        status=WARN,
+        detail=(
+            "this exchange client exposes no IP-restriction flag; pin the host IP in the "
+            "exchange dashboard"
+        ),
+    )
+
+
 def _clock(
     adapter: ExchangeAdapter | None,
     config: ExecutionConfig,
@@ -270,6 +313,7 @@ def evaluate_preflight(
         _credentials(key_present, key_hint),
         _spot_market(adapter),
         _key_permissions(adapter, key_present=key_present),
+        _ip_restriction(adapter, key_present=key_present),
         _clock(adapter, config, current_ms),
         _readiness(readiness),
     )
