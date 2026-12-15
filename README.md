@@ -262,7 +262,9 @@ are full and fee-free. See
 [`docs/signal-delivery.md`](docs/signal-delivery.md) for the outbox, replay and
 paper-trade rules. The promotion gate needs 28 days of wall time, so
 `scripts/paper_cycle.py` is meant to run from cron or Task Scheduler; it cannot
-shortcut the clock.
+shortcut the clock. Each cycle also runs bounded outbox `retry` after delivery
+and before readiness, so a transient sink failure is retried without manual
+intervention.
 
 ### execution
 
@@ -298,8 +300,10 @@ The committed [`config/execution.toml`](config/execution.toml) is safe by
 default: `dry_run = true`, stage `shadow`, and `allow_live = false`. Every submit
 checks readiness, re-checks risk, re-applies the slippage ceiling, validates the
 approved quantity and ask against the exchange symbol filters, and refuses while
-reconciliation is unclean. Flatten caps each sell at the real exchange balance
-and reports paper-only positions as skipped instead of inventing a sell.
+reconciliation is unclean. Flatten caps each sell at the real exchange balance,
+caps and rounds it down to the exchange step/max, and reports paper-only
+positions, dust or below-minimum-notional sells as skipped with journaled
+reasons instead of inventing a sell.
 See [`docs/execution.md`](docs/execution.md) for the live switches, the readiness
 gate, the trade-only key checks and the panic path.
 

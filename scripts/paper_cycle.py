@@ -1,4 +1,4 @@
-"""Run one paper-trading cycle: backfill, mark, scan, deliver, readiness.
+"""Run one paper-trading cycle: backfill, mark, scan, deliver, retry, readiness.
 
 This is operational glue, not a new module. It calls the same CLIs documented in
 the README, in a causal order:
@@ -7,10 +7,14 @@ the README, in a causal order:
 2. `signal-delivery tick` marks open paper trades at the latest closed candle.
 3. `strategy-engine scan` proposes signals from the candle that just closed.
 4. `signal-delivery deliver` risk-checks them, alerts and opens paper trades.
-5. `signal-delivery readiness` reports the promotion gate.
+5. `signal-delivery retry` retries pending or failed outbox rows with bounded
+   exponential backoff.
+6. `signal-delivery readiness` reports the promotion gate.
 
 Marking before delivery means a trade opened this cycle is never stopped or
-targeted on the same candle that created it.
+targeted on the same candle that created it. A `deliver` step that exits `2`
+because a sink failed is deferred to the retry step; if retry still leaves a row
+failed, the cycle stops with exit `2` instead of running readiness.
 
 The scan window is one candle by design. `deliver` records a signal at its own
 candle close, so scanning a long window on a cold ledger would write months of
@@ -91,6 +95,8 @@ class CyclePlan:
     prices: tuple[tuple[str, str], ...] = ()
     api_url: str | None = None
     risk_config: str | None = None
+    retry_max_attempts: int = 3
+    retry_backoff_ms: int = 1000
 
 
 def live_window(now_ms: int, timeframe: Timeframe) -> tuple[str, int]:
@@ -219,6 +225,31 @@ def build_steps(plan: CyclePlan) -> list[Step]:
 
     steps.append(
         Step(
+            name="retry",
+            args=(
+                "-m",
+                "nomicronix.signal_delivery",
+                "retry",
+                "--delivery-db",
+                plan.delivery_db,
+                "--risk-db",
+                plan.risk_db,
+                "--cash",
+                plan.cash,
+                *(("--risk-config", plan.risk_config) if plan.risk_config else ()),
+                *(argument for sink in plan.sinks for argument in ("--sink", sink)),
+                "--jsonl",
+                plan.jsonl,
+                "--max-attempts",
+                str(plan.retry_max_attempts),
+                "--backoff-ms",
+                str(plan.retry_backoff_ms),
+            ),
+        )
+    )
+
+    steps.append(
+        Step(
             name="readiness",
             args=(
                 "-m",
@@ -237,12 +268,19 @@ def build_steps(plan: CyclePlan) -> list[Step]:
 
 
 def execute(steps: Sequence[Step], runner: Callable[[Step], int]) -> int:
-    """Run every step; stop on a failure. Readiness may report not-ready (2)."""
+    """Run every step; stop on a failure.
+
+    A `deliver` sink failure (exit `2`) is deferred to the retry step. Readiness
+    may report not-ready (exit `2`) without failing the cycle.
+    """
     for step in steps:
         code = runner(step)
         if step.name == "readiness" and code in (0, 2):
             if code == 2:
                 print("readiness: still accumulating paper evidence (exit 2)")
+            continue
+        if step.name.startswith("deliver ") and code == 2:
+            print(f"deferred: {step.name} failed with exit 2; the retry step will resend")
             continue
         if code != 0:
             print(f"stopped: {step.name} failed with exit {code}")
@@ -386,6 +424,18 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="SYMBOL=PRICE",
         help="override the tick mark; repeatable; default: latest stored candle close",
     )
+    parser.add_argument(
+        "--retry-max-attempts",
+        type=int,
+        default=3,
+        help="attempts per pending/failed outbox row in the retry step",
+    )
+    parser.add_argument(
+        "--retry-backoff-ms",
+        type=int,
+        default=1000,
+        help="base exponential backoff for the retry step",
+    )
     parser.add_argument("--timeout", type=float, default=1800.0, help="seconds per step")
     parser.add_argument("--dry-run", action="store_true", help="print the commands only")
     return parser
@@ -397,6 +447,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         timeframe = Timeframe(args.timeframe)
         if args.since is not None and args.since.isdigit():
             raise ValueError("--since must be a UTC date (YYYY-MM-DD)")
+        if args.retry_max_attempts < 1:
+            raise ValueError("--retry-max-attempts must be positive")
+        if args.retry_backoff_ms < 0:
+            raise ValueError("--retry-backoff-ms must not be negative")
         now = datetime.now(UTC)
         now_ms = int(now.timestamp() * 1000)
         live_since, until_ms = live_window(now_ms, timeframe)
@@ -433,6 +487,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             prices=prices,
             api_url=args.api_url,
             risk_config=args.risk_config,
+            retry_max_attempts=args.retry_max_attempts,
+            retry_backoff_ms=args.retry_backoff_ms,
         )
     except (ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)

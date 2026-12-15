@@ -85,8 +85,10 @@ systemctl start nomicronix-paper.service
 journalctl -u nomicronix-paper -n 80 --no-pager
 ```
 
-A good cycle shows `backfill`, six `scan` steps, six `deliver` steps, and a
-readiness report. Then:
+A good cycle shows `backfill`, six `scan` steps, six `deliver` steps, one
+`retry` step and a readiness report. A transient sink failure in a `deliver`
+step is handed to `retry`; if a row still cannot be delivered the cycle exits
+`2` before readiness. Then:
 
 ```sh
 systemctl enable --now nomicronix-paper.timer

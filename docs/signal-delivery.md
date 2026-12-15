@@ -193,9 +193,9 @@ is a deliberate owner decision that should be written down.
 The 28-day clock advances on wall time, so the paper loop needs a schedule.
 [`../scripts/paper_cycle.py`](../scripts/paper_cycle.py) runs one complete cycle
 with the documented CLIs: backfill, mark open trades at the latest closed candle,
-scan and deliver each symbol, then print readiness. Marking comes before
-delivery, so a trade opened this cycle is not stopped on the same candle that
-created it.
+scan and deliver each symbol, retry pending/failed outbox rows with bounded
+exponential backoff, then print readiness. Marking comes before delivery, so a
+trade opened this cycle is not stopped on the same candle that created it.
 
 ```bash
 # Print every command without running it
@@ -203,8 +203,12 @@ uv run python scripts/paper_cycle.py --dry-run
 
 # One live cycle (defaults: the six-major paper basket on 1h, with config/risk.toml
 # passed to tick and deliver). It backfills 120 days of warm-up but scans only the
-# candle that just closed.
+# candle that just closed. The retry step defaults to 3 attempts and 1000 ms base
+# backoff.
 uv run python scripts/paper_cycle.py
+
+# Tune the bounded outbox retry step
+uv run python scripts/paper_cycle.py --retry-max-attempts 5 --retry-backoff-ms 500
 
 # Same, where api.binance.com is blocked but the spot mirror is reachable
 uv run python scripts/paper_cycle.py --api-url https://data-api.binance.vision/api/v3
@@ -235,6 +239,10 @@ schtasks /Create /SC HOURLY /TN "Nomicronix paper cycle" /TR "cmd /c cd /d D:\pa
 A readiness exit `2` is reported but does not fail the cycle, because the gate is
 expected to stay red while evidence accumulates. A failure in any earlier step
 stops the cycle with that exit code, so a broken feed, config or sink is loud.
+The one exception is a `deliver` step exiting `2` because a sink failed: the
+cycle defers it to the retry step, and if retry still leaves a row failed the
+cycle stops with exit `2` before readiness. A `deliver` input/config error
+(exit `1`) still stops immediately.
 
 ## Sinks
 

@@ -54,6 +54,7 @@ def test_steps_run_in_a_causal_order() -> None:
         "scan ETH/USDT",
         "deliver BTC/USDT",
         "deliver ETH/USDT",
+        "retry",
         "readiness",
     ]
 
@@ -109,6 +110,31 @@ def test_deliver_omits_the_risk_config_when_unset() -> None:
     assert "--risk-config" not in deliver.args
 
 
+def test_retry_carries_the_outbox_stack_and_bounded_options() -> None:
+    steps = paper_cycle.build_steps(
+        plan(retry_max_attempts=4, retry_backoff_ms=250, risk_config="config/risk.toml")
+    )
+    retry = next(step for step in steps if step.name == "retry")
+
+    assert retry.args[:3] == ("-m", "nomicronix.signal_delivery", "retry")
+    assert retry.args[retry.args.index("--delivery-db") + 1] == "data/delivery.sqlite"
+    assert retry.args[retry.args.index("--risk-db") + 1] == "data/risk.sqlite"
+    assert retry.args[retry.args.index("--cash") + 1] == "1000"
+    assert retry.args[retry.args.index("--risk-config") + 1] == "config/risk.toml"
+    assert retry.args.count("--sink") == 2
+    assert retry.args[retry.args.index("--jsonl") + 1] == "data/deliveries.jsonl"
+    assert retry.args[retry.args.index("--max-attempts") + 1] == "4"
+    assert retry.args[retry.args.index("--backoff-ms") + 1] == "250"
+
+
+def test_retry_runs_after_every_deliver_and_before_readiness() -> None:
+    names_list = names(paper_cycle.build_steps(plan()))
+    assert names_list.index("retry") > max(
+        index for index, name in enumerate(names_list) if name.startswith("deliver ")
+    )
+    assert names_list.index("retry") < names_list.index("readiness")
+
+
 def test_the_shipped_risk_config_allows_every_default_symbol() -> None:
     from nomicronix.risk_engine.config import load_limits
 
@@ -122,6 +148,15 @@ def test_the_cycle_defaults_to_the_whole_basket_and_the_repo_risk_config() -> No
 
     assert tuple(args.symbols.split(",")) == paper_cycle.DEFAULT_SYMBOLS
     assert Path(args.risk_config) == ROOT / "config" / "risk.toml"
+    assert args.retry_max_attempts == 3
+    assert args.retry_backoff_ms == 1000
+
+
+def test_invalid_retry_flags_are_rejected(capsys) -> None:
+    assert paper_cycle.main(["--dry-run", "--retry-max-attempts", "0"]) == 1
+    assert "positive" in capsys.readouterr().err
+    assert paper_cycle.main(["--dry-run", "--retry-backoff-ms", "-1"]) == 1
+    assert "negative" in capsys.readouterr().err
 
 
 def test_execute_stops_on_a_failed_step() -> None:
@@ -138,6 +173,66 @@ def test_execute_stops_on_a_failed_step() -> None:
 
     assert paper_cycle.execute(steps, runner) == 1
     assert seen == ["backfill", "scan BTC/USDT"]
+
+
+def test_a_deliver_sink_failure_is_deferred_to_retry(capsys) -> None:
+    steps = [
+        paper_cycle.Step("deliver BTC/USDT", ("-m",)),
+        paper_cycle.Step("deliver ETH/USDT", ("-m",)),
+        paper_cycle.Step("retry", ("-m",)),
+        paper_cycle.Step("readiness", ("-m",)),
+    ]
+    seen: list[str] = []
+
+    def runner(step: object) -> int:
+        seen.append(step.name)
+        if step.name == "deliver BTC/USDT":
+            return 2
+        if step.name == "readiness":
+            return 2
+        return 0
+
+    assert paper_cycle.execute(steps, runner) == 0
+    assert seen == ["deliver BTC/USDT", "deliver ETH/USDT", "retry", "readiness"]
+    assert "deferred" in capsys.readouterr().out
+
+
+def test_a_failed_retry_stops_the_cycle_before_readiness(capsys) -> None:
+    steps = [
+        paper_cycle.Step("deliver BTC/USDT", ("-m",)),
+        paper_cycle.Step("retry", ("-m",)),
+        paper_cycle.Step("readiness", ("-m",)),
+    ]
+    seen: list[str] = []
+
+    def runner(step: object) -> int:
+        seen.append(step.name)
+        if step.name == "deliver BTC/USDT":
+            return 2
+        if step.name == "retry":
+            return 2
+        return 0
+
+    assert paper_cycle.execute(steps, runner) == 2
+    assert seen == ["deliver BTC/USDT", "retry"]
+    out = capsys.readouterr().out
+    assert "deferred" in out
+    assert "stopped: retry" in out
+
+
+def test_a_deliver_input_error_still_stops_immediately() -> None:
+    steps = [
+        paper_cycle.Step("deliver BTC/USDT", ("-m",)),
+        paper_cycle.Step("retry", ("-m",)),
+    ]
+    seen: list[str] = []
+
+    def runner(step: object) -> int:
+        seen.append(step.name)
+        return 1
+
+    assert paper_cycle.execute(steps, runner) == 1
+    assert seen == ["deliver BTC/USDT"]
 
 
 def test_execute_treats_readiness_two_as_a_report(capsys) -> None:
@@ -160,6 +255,7 @@ def test_dry_run_prints_commands_without_writing(capsys) -> None:
     assert code == 0
     assert "nomicronix.market_data backfill" in out
     assert "nomicronix.strategy_engine scan" in out
+    assert "nomicronix.signal_delivery retry" in out
     assert "nomicronix.signal_delivery readiness" in out
 
 
@@ -235,6 +331,7 @@ def test_latest_prices_are_resolved_after_the_backfill() -> None:
         "scan ETH/USDT",
         "deliver BTC/USDT",
         "deliver ETH/USDT",
+        "retry",
         "readiness",
     ]
 
