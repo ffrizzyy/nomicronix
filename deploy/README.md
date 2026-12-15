@@ -23,11 +23,21 @@ closed candle, not a replay.
 
 ## 1. Create the host
 
-Any Ubuntu 24.04 (or Debian 12) VPS with 1 vCPU and 1 GB RAM is enough.
-A small European or Asian region works; latency does not matter for 1h candles.
+The bootstrap targets the Debian/Ubuntu family because it uses `apt-get`.
+Ubuntu 24.04 LTS is what it is written against; Debian 12 and Ubuntu 22.04
+work too, because `uv` installs Python 3.12 itself. Other distributions are
+fine if you install `git`, `curl`, `ca-certificates` and `uv` by hand, then run
+the systemd steps from the script.
 
-- Hetzner Cloud CX22, Falkenstein or Singapore — about €4.5/month
-- DigitalOcean Basic, Frankfurt or Singapore — $6/month
+Anything with 1 vCPU, 1 GB RAM and a few GB of disk is enough. The provider is
+not important; Hetzner and DigitalOcean are examples, not requirements. The
+only network requirement is outbound HTTPS to
+`https://data-api.binance.vision/api/v3`. Latency does not matter for 1h
+candles. Live trading later needs a region that can also reach the trading API
+and is not geo-restricted by Binance; the key is then pinned to that host.
+
+Examples: Hetzner CX22 (~€4.5/month) or DigitalOcean Basic (~$6/month), in
+Frankfurt, Singapore or any region that passes the `curl` check below.
 
 Add the deploy public key (`deploy` key on the Windows machine, usually
 `%USERPROFILE%\.ssh\nomicronix_vps.pub`) when the provider asks for an SSH key.
