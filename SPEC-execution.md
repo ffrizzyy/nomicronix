@@ -185,17 +185,27 @@ These are the reason the module exists. Each is enforced, not documented away.
   with its journaled reason (`no_exchange_balance`, `symbol_filters`,
   `min_quantity`, `market_price`, `min_notional`) rather than sold. A failed
   filter or ticker probe skips only that position so other positions can still
-  close. It is the panic button;
+  close. Per-order cancel/apply failures, sell create/lookup failures, poll
+  failures, timed-out cancel failures and sell validation failures are journaled
+  as `flattened` `error` events and reported in `FlattenResult.errors` with
+  `subject`, `stage`, `code` and `message`, while the loop continues with the
+  next order or position. A failed `open_orders` probe is recorded and positions
+  still close; a failed `balances` probe is recorded and the position loop is
+  skipped. An ambiguous sell-create error is looked up by client order id; a
+  recovered order journals `sell_recovered`. A timed-out sell is canceled before
+  reporting, and the cancel snapshot's latest filled quantity and average price
+  are recorded. It is the panic button;
   it still reports fills through `record_fill`. It never bypasses size limits
   because it only reduces exposure, and it works while the kill switch is
   engaged for the same reason. Unknown exchange orders are canceled too and
   journaled under a synthetic `nx-unknown-{client_id}` intent. The reported
   skipped signal ids also carry a `skipped_reasons` map. An incomplete flatten
-  (timeout, skip or partial sell) exits `3`. Each sell attempt has a unique
-  client order id (`flatten:{signal_id}:{attempt}`) and journals a `flattened`
-  `sell` event before the exchange call; close fills are keyed by exchange
-  order id so retrying after a partial fill records a separate close. An
-  exchange order whose side is not `sell` is rejected as `wrong_order`.
+  (error, timeout, skip or partial sell) exits `3`. Each sell attempt has a
+  unique client order id (`flatten:{signal_id}:{attempt}`) and journals a
+  `flattened` `sell` event before the exchange call; close fills are keyed by
+  exchange order id so retrying after a partial fill records a separate close.
+  An exchange order whose side, client id or symbol does not match the attempt
+  is rejected as `wrong_order` and never reported as a close.
 - Order quantities are passed to the exchange client as exact decimal strings,
   never through binary `float`, so the approved or flatten-quantized `Decimal`
   reaches the exchange request unchanged.

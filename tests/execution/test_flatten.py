@@ -378,6 +378,141 @@ def test_flatten_is_empty_when_there_is_nothing_to_do() -> None:
         assert flattened.canceled == ()
         assert flattened.closed == ()
         assert flattened.timed_out == ()
+        assert flattened.errors == ()
+    finally:
+        harness.close()
+
+
+def test_a_failed_cancel_does_not_stop_the_position_close() -> None:
+    harness, _, _ = filled_harness()
+    try:
+        ghost = make_order(
+            client_order_id="nx-ghost",
+            exchange_order_id="ex-ghost",
+            status=OrderStatus.OPEN,
+        )
+        harness.adapter.orders["nx-ghost"] = ghost
+        harness.adapter.by_exchange_id["ex-ghost"] = ghost
+        harness.adapter.failures["cancel_order"] = ExchangeError("offline", code="network_error")
+
+        flattened = harness.service.flatten("FLATTEN NOW")
+
+        assert flattened.canceled == ()
+        assert flattened.closed[0].filled_quantity == Decimal("1")
+        assert harness.risk.positions() == ()
+        assert len(flattened.errors) == 1
+        error = flattened.errors[0]
+        assert error.subject == "nx-ghost"
+        assert error.stage == "cancel"
+        assert error.code == "network_error"
+        events = harness.store.events_for("nx-unknown-nx-ghost")
+        assert events[-1].payload["action"] == "error"
+        assert events[-1].payload["stage"] == "cancel"
+    finally:
+        harness.close()
+
+
+def test_a_failed_open_order_probe_is_reported_and_positions_still_close() -> None:
+    harness, _, _ = filled_harness()
+    try:
+        harness.adapter.failures["open_orders"] = ExchangeError("offline", code="network_error")
+
+        flattened = harness.service.flatten("FLATTEN NOW")
+
+        assert len(flattened.closed) == 1
+        assert harness.risk.positions() == ()
+        assert len(flattened.errors) == 1
+        assert flattened.errors[0].stage == "open_orders"
+        assert flattened.errors[0].code == "network_error"
+    finally:
+        harness.close()
+
+
+def test_a_failed_balance_probe_is_reported_without_closing_positions() -> None:
+    harness, _, _ = filled_harness()
+    try:
+        harness.adapter.failures["balances"] = ExchangeError("offline", code="network_error")
+
+        flattened = harness.service.flatten("FLATTEN NOW")
+
+        assert flattened.closed == ()
+        assert len(harness.risk.positions()) == 1
+        assert len(flattened.errors) == 1
+        error = flattened.errors[0]
+        assert error.subject == "balances"
+        assert error.stage == "balances"
+        assert error.code == "network_error"
+        events = harness.store.events_for("nx-flatten")
+        assert events[-1].payload["action"] == "error"
+        assert events[-1].payload["stage"] == "balances"
+    finally:
+        harness.close()
+
+
+def test_a_failed_sell_for_one_position_does_not_stop_closing_the_next() -> None:
+    harness = build(config=live_config())
+    try:
+        btc_signal = make_candidate()
+        eth_signal = make_candidate(symbol="ETH/USDT")
+        harness.adapter.set_ticker("ETH/USDT", bid="100", ask="100.1", at_ms=NOW_MS)
+        btc_intent = harness.service.shadow(btc_signal, now_ms=NOW_MS)
+        eth_intent = harness.service.shadow(eth_signal, now_ms=NOW_MS)
+        harness.service.submit(btc_intent.intent_id, "PLACE ORDER", live=True)
+        harness.adapter.balance_map = {"BTC": Decimal("1")}
+        harness.service.submit(eth_intent.intent_id, "PLACE ORDER", live=True)
+        harness.adapter.balance_map = {"BTC": Decimal("1"), "ETH": Decimal("1")}
+
+        original_create = harness.adapter.create_market_order
+
+        def create_market_order(symbol: str, side: str, quantity: Decimal, client_order_id: str):
+            if symbol == "BTC/USDT":
+                raise ExchangeError("offline", code="network_error")
+            return original_create(symbol, side, quantity, client_order_id)
+
+        harness.adapter.create_market_order = create_market_order  # type: ignore[method-assign]
+
+        flattened = harness.service.flatten("FLATTEN NOW")
+
+        assert len(flattened.errors) == 1
+        error = flattened.errors[0]
+        assert error.subject == btc_signal.signal_id
+        assert error.stage == "sell"
+        assert error.code == "network_error"
+        assert len(flattened.closed) == 1
+        assert flattened.closed[0].signal_id == eth_signal.signal_id
+        positions = harness.risk.positions()
+        assert len(positions) == 1
+        assert positions[0].symbol == "BTC/USDT"
+        btc_events = harness.store.events_for(btc_intent.intent_id)
+        assert btc_events[-1].payload["action"] == "error"
+    finally:
+        harness.close()
+
+
+def test_an_ambiguous_sell_create_is_recovered_by_client_order_id() -> None:
+    harness, signal, intent = filled_harness()
+    try:
+        original_create = harness.adapter.create_market_order
+
+        def create_market_order(symbol: str, side: str, quantity: Decimal, client_order_id: str):
+            original_create(symbol, side, quantity, client_order_id)
+            raise ExchangeError("timeout after send", code="network_error")
+
+        harness.adapter.create_market_order = create_market_order  # type: ignore[method-assign]
+
+        flattened = harness.service.flatten("FLATTEN NOW")
+
+        assert flattened.errors == ()
+        assert len(flattened.closed) == 1
+        assert flattened.closed[0].filled_quantity == Decimal("1")
+        assert harness.risk.positions() == ()
+        events = harness.store.events_for(intent.intent_id)
+        recovered = [event for event in events if event.payload.get("action") == "sell_recovered"]
+        assert len(recovered) == 1
+        assert recovered[0].payload["create_code"] == "network_error"
+        assert recovered[0].payload["client_order_id"] == intent_id_for(
+            f"flatten:{signal.signal_id}:0"
+        )
     finally:
         harness.close()
 
@@ -402,18 +537,135 @@ def test_flatten_journals_an_unknown_exchange_order() -> None:
         harness.close()
 
 
-def test_a_flatten_sell_that_never_terminal_finishes_reports_it() -> None:
+def test_a_flatten_sell_that_never_terminal_finishes_is_canceled() -> None:
     harness, signal, _ = filled_harness()
     try:
         client_id = intent_id_for(f"flatten:{signal.signal_id}:0")
         harness.adapter.queue(
             client_id,
-            make_order(client_order_id=client_id, side="sell", status=OrderStatus.OPEN),
+            make_order(
+                client_order_id=client_id,
+                exchange_order_id="ex-flat-open",
+                side="sell",
+                status=OrderStatus.OPEN,
+            ),
         )
         flattened = harness.service.flatten("FLATTEN NOW")
         assert flattened.timed_out == (signal.signal_id,)
         assert flattened.closed[0].filled_quantity == Decimal("0")
         assert len(harness.risk.positions()) == 1
+        assert flattened.errors == ()
+        assert "cancel_order:ex-flat-open" in harness.adapter.private_calls
+        assert harness.adapter.open_orders() == []
+    finally:
+        harness.close()
+
+
+def test_a_timed_out_sell_uses_the_late_fill_from_the_cancel_snapshot() -> None:
+    harness, signal, _ = filled_harness()
+    try:
+        client_id = intent_id_for(f"flatten:{signal.signal_id}:0")
+        harness.adapter.queue(
+            client_id,
+            make_order(
+                client_order_id=client_id,
+                exchange_order_id="ex-late-fill",
+                side="sell",
+                status=OrderStatus.OPEN,
+                filled_quantity="0.2",
+                average_price="100",
+            ),
+        )
+        cancel_calls: list[tuple[str, str]] = []
+
+        def cancel_order(order_id: str, symbol: str):
+            cancel_calls.append((order_id, symbol))
+            return make_order(
+                client_order_id=client_id,
+                exchange_order_id=order_id,
+                symbol=symbol,
+                side="sell",
+                status=OrderStatus.CANCELED,
+                quantity="1",
+                filled_quantity="0.7",
+                average_price="99",
+                raw_status="CANCELED",
+            )
+
+        harness.adapter.cancel_order = cancel_order  # type: ignore[method-assign]
+
+        flattened = harness.service.flatten("FLATTEN NOW")
+
+        assert cancel_calls == [("ex-late-fill", "BTC/USDT")]
+        assert flattened.closed[0].filled_quantity == Decimal("0.7")
+        assert flattened.closed[0].average_price == Decimal("99")
+        assert flattened.errors == ()
+        positions = harness.risk.positions()
+        assert len(positions) == 1
+        assert positions[0].quantity == Decimal("0.3")
+    finally:
+        harness.close()
+
+
+def test_a_timed_out_sell_cancel_failure_keeps_the_partial_fill_and_reports_it() -> None:
+    harness, signal, _ = filled_harness()
+    try:
+        client_id = intent_id_for(f"flatten:{signal.signal_id}:0")
+        harness.adapter.queue(
+            client_id,
+            make_order(
+                client_order_id=client_id,
+                exchange_order_id="ex-partial-open",
+                side="sell",
+                status=OrderStatus.OPEN,
+                filled_quantity="0.4",
+                average_price="98",
+                raw_status="PARTIALLY_FILLED",
+            ),
+        )
+        harness.adapter.failures["cancel_order"] = ExchangeError("offline", code="network_error")
+
+        flattened = harness.service.flatten("FLATTEN NOW")
+
+        assert flattened.timed_out == (signal.signal_id,)
+        assert flattened.closed[0].filled_quantity == Decimal("0.4")
+        assert flattened.closed[0].average_price == Decimal("98")
+        positions = harness.risk.positions()
+        assert len(positions) == 1
+        assert positions[0].quantity == Decimal("0.6")
+        assert len(flattened.errors) == 1
+        error = flattened.errors[0]
+        assert error.subject == signal.signal_id
+        assert error.stage == "sell_cancel"
+        assert error.code == "network_error"
+    finally:
+        harness.close()
+
+
+def test_a_poll_failure_is_reported_and_the_sell_is_canceled() -> None:
+    harness, signal, _ = filled_harness()
+    try:
+        client_id = intent_id_for(f"flatten:{signal.signal_id}:0")
+        harness.adapter.queue(
+            client_id,
+            make_order(
+                client_order_id=client_id,
+                exchange_order_id="ex-poll-fail",
+                side="sell",
+                status=OrderStatus.OPEN,
+            ),
+        )
+        harness.adapter.failures["fetch_order"] = ExchangeError("offline", code="network_error")
+
+        flattened = harness.service.flatten("FLATTEN NOW")
+
+        assert len(flattened.errors) == 1
+        assert flattened.errors[0].stage == "poll"
+        assert flattened.errors[0].code == "network_error"
+        assert len(flattened.closed) == 1
+        assert flattened.closed[0].filled_quantity == Decimal("0")
+        assert len(harness.risk.positions()) == 1
+        assert "cancel_order:ex-poll-fail" in harness.adapter.private_calls
     finally:
         harness.close()
 
@@ -433,8 +685,13 @@ def test_a_flatten_sell_cannot_fill_more_than_the_position() -> None:
                 average_price="100",
             ),
         )
-        with pytest.raises(ExchangeError, match="more than the open position"):
-            harness.service.flatten("FLATTEN NOW")
+        flattened = harness.service.flatten("FLATTEN NOW")
+        assert flattened.closed == ()
+        assert len(flattened.errors) == 1
+        error = flattened.errors[0]
+        assert error.subject == signal.signal_id
+        assert error.stage == "sell"
+        assert error.code == "overfilled"
         assert len(harness.risk.positions()) == 1
     finally:
         harness.close()
@@ -507,9 +764,13 @@ def test_a_flatten_order_with_the_wrong_side_is_rejected() -> None:
                 raw_status="FILLED",
             ),
         )
-        with pytest.raises(ExchangeError) as caught:
-            harness.service.flatten("FLATTEN NOW")
-        assert caught.value.code == "wrong_order"
+        flattened = harness.service.flatten("FLATTEN NOW")
+        assert flattened.closed == ()
+        assert len(flattened.errors) == 1
+        error = flattened.errors[0]
+        assert error.subject == signal.signal_id
+        assert error.stage == "sell"
+        assert error.code == "wrong_order"
         assert len(harness.risk.positions()) == 1
     finally:
         harness.close()

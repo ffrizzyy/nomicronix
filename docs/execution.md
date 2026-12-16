@@ -63,15 +63,29 @@ skipped and reported instead of sent. Every skip journals its reason
 (`no_exchange_balance`, `symbol_filters`, `min_quantity`, `market_price`,
 `min_notional`) under a `flattened` event; a failed filter or ticker probe skips
 that position so other positions can still close. `flatten` reports a
-`skipped_reasons` map alongside the skipped signal ids. An incomplete flatten
-exits `3`.
+`skipped_reasons` map alongside the skipped signal ids.
+
+The panic path keeps working after individual exchange failures and reports them
+instead of aborting the whole flatten. A failed open-order cancel, fill apply,
+sell create/lookup, poll, timed-out cancel or sell validation is journaled as a
+`flattened` `error` event with `subject`, `stage`, `code` and `message`, added to
+`FlattenResult.errors`, and the loop continues with the next order or position.
+A failed `open_orders` probe is recorded while positions still close; a failed
+`balances` probe is recorded and the position loop is skipped because sells
+cannot be sized safely. An ambiguous sell-create error triggers a lookup by
+client order id, and a recovered order is journaled as `sell_recovered` rather
+than reported as a failure. When a sell times out, `flatten` cancels it before
+reporting so it cannot fill unseen later, and uses the cancel snapshot's latest
+filled quantity and average price for risk and the close report. Any error,
+timeout, skip or partial sell makes the flatten incomplete and exits `3`.
 
 Each sell attempt gets its own client order id (`flatten:{signal_id}:{attempt}`)
 and is journaled as a `flattened` `sell` event before the exchange call. Close
 fills use the exchange order id in their durable fill key, so retrying `flatten`
 after a partial fill records a second, distinct close instead of colliding with
-the first. An exchange order whose side is not `sell` is rejected as
-`wrong_order` and never reported as a close.
+the first. An exchange order whose side is not `sell`, or whose client id or
+symbol does not match the attempt, is rejected as `wrong_order` and never
+reported as a close.
 
 ## Preflight
 

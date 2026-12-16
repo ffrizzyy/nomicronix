@@ -301,6 +301,15 @@ def _run_flatten(args: argparse.Namespace) -> int:
         "timed_out": list(result.timed_out),
         "skipped": list(result.skipped),
         "skipped_reasons": dict(result.skipped_reasons),
+        "errors": [
+            {
+                "subject": error.subject,
+                "stage": error.stage,
+                "code": error.code,
+                "message": error.message,
+            }
+            for error in result.errors
+        ],
     }
     if args.json:
         print(json.dumps(payload, sort_keys=True, indent=2))
@@ -318,8 +327,11 @@ def _run_flatten(args: argparse.Namespace) -> int:
         reason_by_id = dict(result.skipped_reasons)
         for signal_id in result.skipped:
             print(f"skipped: {signal_id} ({reason_by_id.get(signal_id, 'unknown')})")
+        for error in result.errors:
+            print(f"error: {error.subject} ({error.stage}, {error.code}): {error.message}")
     incomplete = (
-        bool(result.timed_out)
+        bool(result.errors)
+        or bool(result.timed_out)
         or bool(result.skipped)
         or any(closed.filled_quantity < closed.requested_quantity for closed in result.closed)
     )

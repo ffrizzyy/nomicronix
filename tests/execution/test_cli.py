@@ -9,7 +9,7 @@ import pytest
 
 import nomicronix.execution.__main__ as cli
 from nomicronix.execution.adapter import credentials_from_env
-from nomicronix.execution.models import IntentState, OrderStatus
+from nomicronix.execution.models import ExchangeError, IntentState, OrderStatus
 from nomicronix.execution.store import ExecutionStore
 from nomicronix.strategy_engine.models import SignalCandidate
 from tests.execution.fakes import NOW_MS, FakeAdapter, make_order
@@ -331,6 +331,42 @@ def test_flatten_requires_the_phrase_and_is_empty_when_flat(
         == 1
     )
     assert "FLATTEN NOW" in capsys.readouterr().err
+
+
+def test_flatten_with_an_error_exits_three(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    def factory(config: object, *, require_private: bool) -> FakeAdapter:
+        fake = FakeAdapter()
+        fake.set_ticker("BTC/USDT", bid="100", ask="100.1", at_ms=NOW_MS)
+        fake.failures["balances"] = ExchangeError("offline", code="network_error")
+        return fake
+
+    monkeypatch.setattr(cli, "build_adapter", factory)
+    monkeypatch.setattr(cli, "credentials_from_env", lambda: ("test-key-1234", "test-secret"))
+
+    code = cli.main(
+        [
+            "flatten",
+            "--confirm",
+            "FLATTEN NOW",
+            "--json",
+            *storage(tmp_path),
+            "--config",
+            str(write_config(tmp_path)),
+        ]
+    )
+
+    assert code == 3
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["errors"] == [
+        {
+            "subject": "balances",
+            "stage": "balances",
+            "code": "network_error",
+            "message": "offline",
+        }
+    ]
 
 
 def test_a_broken_config_exits_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
