@@ -156,6 +156,15 @@ def test_sizer_validates_fraction() -> None:
         FixedFractionSizer(Decimal("1.1"))
 
 
+@pytest.mark.parametrize(
+    "fraction",
+    [Decimal("NaN"), Decimal("Infinity"), Decimal("-Infinity"), 0.25],
+)
+def test_sizer_rejects_non_finite_or_non_decimal_fraction(fraction: object) -> None:
+    with pytest.raises(ValueError):
+        FixedFractionSizer(fraction)  # type: ignore[arg-type]
+
+
 def test_target_miss_leaves_position_open() -> None:
     broker = make_broker()
     broker.try_open(make_candle(JAN_1_2025_MS, open_price="100"), entry())

@@ -70,6 +70,31 @@ def test_walk_forward_config_validates_bounds() -> None:
         WalkForwardConfig(train_ms=1, test_ms=1, step_ms=1, min_train_trades=-1)
 
 
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"timeframe": "2h"},
+        {"symbol": "   "},
+        {"min_candles": True},
+        {"warmup_candles": 1.5},
+        {"initial_cash": 1000.0},
+        {"train_ms": True},
+        {"test_ms": 1.5},
+        {"warmup_candles": False},
+        {"allow_partial": 1},
+    ],
+)
+def test_models_reject_non_strict_types(overrides: dict[str, object]) -> None:
+    if "train_ms" in overrides or "test_ms" in overrides or "allow_partial" in overrides:
+        values: dict[str, object] = {"train_ms": 1, "test_ms": 1, "step_ms": 1}
+        values.update(overrides)
+        with pytest.raises(ValueError):
+            WalkForwardConfig(**values)  # type: ignore[arg-type]
+    else:
+        with pytest.raises(ValueError):
+            make_config(**overrides)
+
+
 def test_load_candles_returns_the_requested_range() -> None:
     candles = make_candles(100)
     store = make_store(candles)

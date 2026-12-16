@@ -32,6 +32,8 @@ def decimal_text(value: Decimal) -> str:
 
 
 def _positive(name: str, value: Decimal) -> None:
+    if not isinstance(value, Decimal):
+        raise ProposalError(f"{name} must be a Decimal")
     if not value.is_finite():
         raise ProposalError(f"{name} must be finite, got {value}")
     if value <= 0:
@@ -39,7 +41,7 @@ def _positive(name: str, value: Decimal) -> None:
 
 
 def validate_confidence(value: float) -> None:
-    if not 0.0 <= value <= 1.0:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0.0 <= value <= 1.0:
         raise ProposalError(f"confidence must be inside [0, 1], got {value!r}")
 
 
@@ -92,12 +94,14 @@ class SignalCandidate:
     candle_open_time_ms: int
 
     def __post_init__(self) -> None:
-        if not self.signal_id:
+        if not isinstance(self.signal_id, str) or not self.signal_id.strip():
             raise ProposalError("signal_id must not be empty")
-        if not self.strategy_id:
+        if not isinstance(self.strategy_id, str) or not self.strategy_id.strip():
             raise ProposalError("strategy_id must not be empty")
-        if not self.symbol:
+        if not isinstance(self.symbol, str) or not self.symbol.strip():
             raise ProposalError("symbol must not be empty")
+        if self.side is not Side.BUY:
+            raise ProposalError("side must be buy")
         try:
             Timeframe(self.timeframe)
         except ValueError as exc:
@@ -106,6 +110,13 @@ class SignalCandidate:
         validate_confidence(self.confidence)
         if not self.rationale.strip():
             raise ProposalError("rationale must not be empty")
+        for name, value in (
+            ("created_at_ms", self.created_at_ms),
+            ("expires_at_ms", self.expires_at_ms),
+            ("candle_open_time_ms", self.candle_open_time_ms),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ProposalError(f"{name} must be an integer")
         if self.created_at_ms <= self.candle_open_time_ms:
             raise ProposalError("created_at_ms must be after the candle open")
         if self.expires_at_ms <= self.created_at_ms:
@@ -126,14 +137,27 @@ class ScanConfig:
     max_signals: int = DEFAULT_MAX_SIGNALS
 
     def __post_init__(self) -> None:
-        if not self.symbol:
+        if not isinstance(self.symbol, str) or not self.symbol.strip():
             raise ValueError("symbol must not be empty")
         Timeframe(self.timeframe)
+        for name, value in (
+            ("start_ms", self.start_ms),
+            ("end_ms", self.end_ms),
+            ("min_history", self.min_history),
+            ("ttl_ms", self.ttl_ms),
+            ("max_signals", self.max_signals),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError(f"{name} must be an integer")
         if self.start_ms >= self.end_ms:
             raise ValueError("start_ms must be before end_ms")
         if self.min_history < 1:
             raise ValueError("min_history must be at least 1")
-        if not 0.0 <= self.min_confidence <= 1.0:
+        if (
+            isinstance(self.min_confidence, bool)
+            or not isinstance(self.min_confidence, (int, float))
+            or not 0.0 <= self.min_confidence <= 1.0
+        ):
             raise ValueError("min_confidence must be inside [0, 1]")
         if self.ttl_ms <= 0:
             raise ValueError("ttl_ms must be positive")

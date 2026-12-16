@@ -147,3 +147,45 @@ def test_decimal_text_trims_without_scientific_notation() -> None:
     assert decimal_text(Decimal("0.5000")) == "0.5"
     assert decimal_text(Decimal("0")) == "0"
     assert decimal_text(Decimal("1E+2")) == "100"
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"signal_id": "   "},
+        {"strategy_id": "   "},
+        {"symbol": "   "},
+        {"side": "buy"},
+        {"created_at_ms": float(JAN_1_2025_MS + HOUR_MS)},
+        {"expires_at_ms": True},
+        {"candle_open_time_ms": False},
+        {"confidence": True},
+        {"entry_price": 100.0},
+    ],
+)
+def test_candidate_rejects_non_strict_types(overrides: dict[str, object]) -> None:
+    with pytest.raises(ProposalError):
+        candidate(**overrides)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"symbol": "   "},
+        {"min_history": True},
+        {"ttl_ms": False},
+        {"max_signals": 1.5},
+        {"start_ms": True},
+        {"min_confidence": True},
+    ],
+)
+def test_scan_config_rejects_non_strict_types(overrides: dict[str, object]) -> None:
+    values: dict[str, object] = {
+        "symbol": "BTC/USDT",
+        "timeframe": "1h",
+        "start_ms": JAN_1_2025_MS,
+        "end_ms": JAN_1_2025_MS + HOUR_MS,
+    }
+    values.update(overrides)
+    with pytest.raises(ValueError):
+        ScanConfig(**values)  # type: ignore[arg-type]

@@ -160,6 +160,11 @@ def test_empty_candles_are_rejected() -> None:
         run_walk_forward_on_candles([], factory, {"bias": (1,)}, config(), wf())
 
 
+def test_empty_grid_values_are_rejected() -> None:
+    with pytest.raises(WalkForwardError, match="bias"):
+        run_walk_forward_on_candles(make_candles(60), factory, {"bias": ()}, config(), wf())
+
+
 def test_partial_window_is_opt_in() -> None:
     complete = run_walk_forward_on_candles(
         make_candles(22),

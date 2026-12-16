@@ -70,3 +70,19 @@ def test_invalid_values_are_rejected(tmp_path: Path, body: str) -> None:
     path = write_config(tmp_path / "strategy.toml", body)
     with pytest.raises(ConfigError):
         load_scan_defaults(path)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"min_confidence": True},
+        {"min_confidence": 1.5},
+        {"ttl_ms": True},
+        {"ttl_ms": 1.5},
+        {"min_history": False},
+        {"max_signals": 1.5},
+    ],
+)
+def test_scan_defaults_reject_non_strict_types(overrides: dict[str, object]) -> None:
+    with pytest.raises(ValueError):
+        ScanDefaults(**overrides)  # type: ignore[arg-type]

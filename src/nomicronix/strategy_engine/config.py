@@ -30,8 +30,19 @@ class ScanDefaults:
     max_signals: int = DEFAULT_MAX_SIGNALS
 
     def __post_init__(self) -> None:
-        if not 0.0 <= self.min_confidence <= 1.0:
+        if (
+            isinstance(self.min_confidence, bool)
+            or not isinstance(self.min_confidence, (int, float))
+            or not 0.0 <= self.min_confidence <= 1.0
+        ):
             raise ValueError("min_confidence must be inside [0, 1]")
+        for name, value in (
+            ("ttl_ms", self.ttl_ms),
+            ("min_history", self.min_history),
+            ("max_signals", self.max_signals),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError(f"{name} must be an integer")
         if self.ttl_ms <= 0:
             raise ValueError("ttl_ms must be positive")
         if self.min_history < 1:

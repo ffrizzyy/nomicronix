@@ -197,6 +197,9 @@ def _parameter_combinations(
     keys = sorted(param_grid)
     if not keys:
         return [{}]
+    empty = [key for key in keys if not param_grid[key]]
+    if empty:
+        raise WalkForwardError(f"no values for grid parameters: {', '.join(empty)}")
     return [
         dict(zip(keys, values, strict=True))
         for values in product(*(param_grid[key] for key in keys))

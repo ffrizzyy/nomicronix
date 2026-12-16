@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from decimal import Decimal
 from enum import StrEnum
 
+from nomicronix.market_data.models import Timeframe
+
 
 class Action(StrEnum):
     ENTER_LONG = "enter_long"
@@ -100,11 +102,20 @@ class BacktestConfig:
     warmup_candles: int = 0
 
     def __post_init__(self) -> None:
-        if not self.symbol:
+        if not isinstance(self.symbol, str) or not self.symbol.strip():
             raise ValueError("symbol must not be empty")
+        Timeframe(self.timeframe)
+        for name, value in (
+            ("start_ms", self.start_ms),
+            ("end_ms", self.end_ms),
+            ("min_candles", self.min_candles),
+            ("warmup_candles", self.warmup_candles),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError(f"{name} must be an integer")
         if self.start_ms >= self.end_ms:
             raise ValueError("start_ms must be before end_ms")
-        for name, value in (
+        for name, decimal_value in (
             ("initial_cash", self.initial_cash),
             ("fee_bps", self.fee_bps),
             ("slippage_bps", self.slippage_bps),
@@ -112,7 +123,9 @@ class BacktestConfig:
             ("min_notional", self.min_notional),
             ("quantity_step", self.quantity_step),
         ):
-            if not value.is_finite():
+            if not isinstance(decimal_value, Decimal):
+                raise ValueError(f"{name} must be a Decimal")
+            if not decimal_value.is_finite():
                 raise ValueError(f"{name} must be finite")
         if self.initial_cash <= 0:
             raise ValueError("initial_cash must be positive")
@@ -153,6 +166,17 @@ class WalkForwardConfig:
     allow_partial: bool = False
 
     def __post_init__(self) -> None:
+        for name, value in (
+            ("train_ms", self.train_ms),
+            ("test_ms", self.test_ms),
+            ("step_ms", self.step_ms),
+            ("min_train_trades", self.min_train_trades),
+            ("warmup_candles", self.warmup_candles),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError(f"{name} must be an integer")
+        if not isinstance(self.allow_partial, bool):
+            raise ValueError("allow_partial must be a boolean")
         if min(self.train_ms, self.test_ms, self.step_ms) <= 0:
             raise ValueError("train, test and step must be positive")
         if self.objective not in {"sharpe", "total_return", "calmar"}:

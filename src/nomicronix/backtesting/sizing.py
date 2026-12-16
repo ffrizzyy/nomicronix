@@ -16,6 +16,10 @@ class FixedFractionSizer:
     """Spend a fixed fraction of current equity per trade."""
 
     def __init__(self, fraction: Decimal = Decimal("0.25")) -> None:
+        if not isinstance(fraction, Decimal):
+            raise ValueError("fraction must be a Decimal")
+        if not fraction.is_finite():
+            raise ValueError("fraction must be finite")
         if not Decimal(0) < fraction <= Decimal(1):
             raise ValueError("fraction must be in (0, 1]")
         self.fraction = fraction
