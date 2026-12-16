@@ -27,6 +27,7 @@ from nomicronix.signal_delivery.models import (
     InstrumentRules,
     Notification,
     PaperTrade,
+    PendingExit,
     RetryOutcome,
     StoreError,
     TickResult,
@@ -333,38 +334,47 @@ class DeliveryService:
         now = self._clock() if now_ms is None else now_ms
         closed: list[PaperTrade] = []
         for trade in self._store.open_trades():
-            mark = prices.get(trade.symbol)
-            if mark is None:
-                continue
-            if mark <= trade.stop_price:
-                exit_price = min(trade.stop_price, mark)
-                reason = "stop"
-            elif mark >= trade.target_price:
-                exit_price = trade.target_price
-                reason = "target"
-            else:
-                continue
+            pending = self._store.get_pending_exit(trade.signal_id)
+            if pending is None:
+                mark = prices.get(trade.symbol)
+                if mark is None:
+                    continue
+                if mark <= trade.stop_price:
+                    exit_price = min(trade.stop_price, mark)
+                    reason = "stop"
+                elif mark >= trade.target_price:
+                    exit_price = trade.target_price
+                    reason = "target"
+                else:
+                    continue
+                pending = PendingExit(
+                    signal_id=trade.signal_id,
+                    exit_price=exit_price,
+                    exit_reason=reason,
+                    closed_at_ms=now,
+                    realized_pnl=trade.pnl_at(exit_price),
+                )
+                self._store.put_pending_exit(pending)
 
-            realized = trade.pnl_at(exit_price)
             self._risk.record_fill(
                 trade.signal_id,
                 Fill(
                     action=FillAction.CLOSE,
                     symbol=trade.symbol,
                     quantity=trade.quantity,
-                    price=exit_price,
+                    price=pending.exit_price,
                     fee=Decimal(0),
-                    filled_at_ms=now,
+                    filled_at_ms=pending.closed_at_ms,
                 ),
-                now_ms=now,
+                now_ms=pending.closed_at_ms,
                 fill_key=f"delivery-exit:{trade.signal_id}",
             )
             self._store.close_trade(
                 trade.signal_id,
-                exit_price=exit_price,
-                exit_reason=reason,
-                closed_at_ms=now,
-                realized_pnl=realized,
+                exit_price=pending.exit_price,
+                exit_reason=pending.exit_reason,
+                closed_at_ms=pending.closed_at_ms,
+                realized_pnl=pending.realized_pnl,
             )
             updated = self._store.get_trade(trade.signal_id)
             if updated is not None:

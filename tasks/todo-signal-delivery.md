@@ -92,6 +92,7 @@ report delivery/paper totals.
 - [x] Stops are checked before targets
 - [x] A gap below the stop closes at the worse price
 - [x] Closes call `RiskService.record_fill` with the full quantity
+- [x] A replay after a crash uses the persisted exit even if the mark changed
 - [x] The report totals match the ledger
 
 **Verification:** `uv run pytest tests/signal_delivery/test_service.py tests/signal_delivery/test_report.py`

@@ -173,6 +173,26 @@ class PaperTrade:
 
 
 @dataclass(frozen=True, slots=True)
+class PendingExit:
+    """A chosen paper-trade exit persisted before the risk close is applied."""
+
+    signal_id: str
+    exit_price: Decimal
+    exit_reason: str
+    closed_at_ms: int
+    realized_pnl: Decimal
+
+    def __post_init__(self) -> None:
+        if not self.signal_id.strip():
+            raise ValueError("pending exit needs a signal id")
+        _positive("exit_price", self.exit_price)
+        if self.exit_reason not in {"stop", "target"}:
+            raise ValueError("pending exit reason must be stop or target")
+        if self.closed_at_ms <= 0:
+            raise ValueError("pending exit closed_at_ms must be positive")
+
+
+@dataclass(frozen=True, slots=True)
 class DeliveryRecord:
     """One outbox row, keyed by signal id."""
 

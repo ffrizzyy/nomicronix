@@ -13,6 +13,7 @@ from nomicronix.signal_delivery.models import (
     DeliveryStatus,
     DeliveryTotals,
     PaperTrade,
+    PendingExit,
     StoreError,
 )
 
@@ -44,6 +45,14 @@ CREATE TABLE IF NOT EXISTS paper_trades (
 );
 
 CREATE INDEX IF NOT EXISTS paper_trades_open_idx ON paper_trades (closed_at_ms);
+
+CREATE TABLE IF NOT EXISTS pending_exits (
+    signal_id      TEXT PRIMARY KEY,
+    exit_price     TEXT NOT NULL,
+    exit_reason    TEXT NOT NULL,
+    closed_at_ms   INTEGER NOT NULL,
+    realized_pnl   TEXT NOT NULL
+);
 """
 
 
@@ -244,6 +253,42 @@ class DeliveryStore:
                 ),
             )
 
+    def put_pending_exit(self, pending: PendingExit) -> None:
+        with self._transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO pending_exits
+                    (signal_id, exit_price, exit_reason, closed_at_ms, realized_pnl)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT (signal_id) DO UPDATE SET
+                    exit_price = excluded.exit_price,
+                    exit_reason = excluded.exit_reason,
+                    closed_at_ms = excluded.closed_at_ms,
+                    realized_pnl = excluded.realized_pnl
+                """,
+                (
+                    pending.signal_id,
+                    str(pending.exit_price),
+                    pending.exit_reason,
+                    pending.closed_at_ms,
+                    str(pending.realized_pnl),
+                ),
+            )
+
+    def get_pending_exit(self, signal_id: str) -> PendingExit | None:
+        row = self._conn.execute(
+            "SELECT * FROM pending_exits WHERE signal_id = ?", (signal_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        return PendingExit(
+            signal_id=str(row["signal_id"]),
+            exit_price=_decimal(row["exit_price"]),
+            exit_reason=str(row["exit_reason"]),
+            closed_at_ms=int(row["closed_at_ms"]),
+            realized_pnl=_decimal(row["realized_pnl"]),
+        )
+
     def close_trade(
         self,
         signal_id: str,
@@ -264,6 +309,7 @@ class DeliveryStore:
             )
             if cursor.rowcount != 1:
                 raise StoreError(f"no open paper trade for signal {signal_id}")
+            conn.execute("DELETE FROM pending_exits WHERE signal_id = ?", (signal_id,))
 
     def get_trade(self, signal_id: str) -> PaperTrade | None:
         row = self._conn.execute(

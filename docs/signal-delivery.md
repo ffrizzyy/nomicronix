@@ -117,9 +117,12 @@ without inventing state: the stored decision and approval must match the signal
 (symbol, stop, target, quantity, notional), the idempotent fill must resolve to
 one full risk position, and an existing paper trade must match the same levels.
 Only then is the missing paper trade or `pending` outbox row recreated and sent.
-Any inconsistency raises a store error and fails closed. A crash during `tick`
-after the risk close but before the paper trade close similarly replays safely
-through the exit fill key.
+Any inconsistency raises a store error and fails closed. `tick` persists the
+chosen exit in `pending_exits` before the risk close. A crash between the risk
+close and the paper-trade close replays that stored exit price, reason and time
+even if the mark has moved back inside the levels; the idempotent exit fill key
+makes the risk close a no-op, `close_trade` removes the pending row in the same
+transaction, and risk and paper P&L stay aligned.
 
 ### Bounded retries
 
@@ -143,9 +146,12 @@ price:
 - otherwise leave it open.
 
 Stops are checked before targets, so a candle that crosses both is treated
-conservatively. A gap below the stop fills at the worse price. Closing a trade
-is a full `RiskService.record_fill` CLOSE with zero fee. v1 ignores partial
-fills and slippage; those belong to `execution`.
+conservatively. A gap below the stop fills at the worse price. Before calling
+risk, `tick` stores the chosen exit in `pending_exits`; if the process crashes
+before the paper trade closes, the next `tick` replays that stored exit rather
+than recomputing one from the new mark. Closing a trade is a full
+`RiskService.record_fill` CLOSE with zero fee. v1 ignores partial fills and
+slippage; those belong to `execution`.
 
 ## Execution promotion gate
 
@@ -328,6 +334,8 @@ checks):
   error. One row per consumed signal, including rejected ones.
 - `paper_trades`: signal id (primary key), symbol, quantity, levels, open/close
   times, exit price/reason and realized P&L.
+- `pending_exits`: chosen exit price, reason, close time and realized P&L kept
+  between the risk close and the paper-trade close; deleted with the close.
 
 The risk database remains the source of truth for cash, equity, positions and
 the decision journal. Delivery never writes those tables directly; it calls

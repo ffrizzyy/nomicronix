@@ -109,8 +109,11 @@ the paper trade or outbox insert is auto-recovered on replay: the stored
 decision and approval must match the signal, the idempotent fill must produce a
 full risk position, and any existing paper trade must match; the missing trade
 or outbox row is recreated and sent. Inconsistent stored state fails closed with
-a store error. Open and exit fills use deterministic keys, so a `tick` crash
-after the risk close and before the trade close also replays safely.
+a store error. Open and exit fills use deterministic keys, so replaying after a
+crash is a no-op for state already committed. `tick` persists the chosen exit in
+`pending_exits` before the risk close; a crash after the risk close and before
+the trade close replays the stored exit even if the mark has moved, then closes
+the trade and removes the pending row atomically.
 
 ### Bounded outbox retries
 
@@ -133,10 +136,12 @@ price:
 - otherwise leave it open and mark the risk account.
 
 Stops are checked before targets. This is conservative and deterministic. The
-close is a full `RiskService.record_fill` CLOSE with zero fee and deterministic
-key `delivery-exit:<signal_id>`, so a crash between the risk close and the
-paper-trade close replays safely. v1 ignores
-partial fills and slippage; those belong to `execution`.
+chosen exit is persisted in `pending_exits` before the risk call, so replay
+after a crash uses the original exit price, reason and time rather than a new
+mark. The close is a full `RiskService.record_fill` CLOSE with zero fee and
+deterministic key `delivery-exit:<signal_id>`; `close_trade` deletes the pending
+row in the same transaction. v1 ignores partial fills and slippage; those belong
+to `execution`.
 
 ## Sinks
 
@@ -253,7 +258,9 @@ One SQLite database at `data/delivery.sqlite` (WAL and a 30-second busy timeout)
 - `deliveries`: one row per signal id with status, payload JSON, error and
   record time. Primary key `signal_id`.
 - `paper_trades`: one row per approved signal id with entry, stop, target,
-  quantity, open/close times, exit price/reason and realized P&L. Primary key
+  quantity, open/close times, exit price/reason and realized P&L.
+- `pending_exits`: chosen exit price, reason, close time and realized P&L held
+  between the risk close and the paper-trade close; deleted with the close. Primary key
   `signal_id`.
 
 The risk database remains the source of truth for cash, equity, open positions

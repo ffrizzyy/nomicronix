@@ -368,6 +368,71 @@ def test_tick_replay_after_a_crash_before_closing_the_trade_is_safe(
     assert len(result.closed) == 1
     assert result.closed[0].exit_reason == "target"
     assert len(harness.risk.positions()) == 0
+    assert harness.delivery_store.get_pending_exit(signal.signal_id) is None
+
+
+def test_tick_replay_after_a_crash_uses_the_persisted_exit_if_the_mark_changes(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    signal = make_candidate()
+    harness.service.deliver(signal)
+    close_at = signal.created_at_ms + 60_000
+
+    def crash(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("simulated crash before closing the trade")
+
+    monkeypatch.setattr(harness.delivery_store, "close_trade", crash)
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        harness.service.tick({"BTC/USDT": Decimal("94")}, now_ms=close_at)
+    monkeypatch.undo()
+
+    assert harness.risk.status().open_positions == 0
+    pending = harness.delivery_store.get_pending_exit(signal.signal_id)
+    assert pending is not None
+    assert pending.exit_price == Decimal("94")
+    assert pending.exit_reason == "stop"
+
+    result = harness.service.tick({"BTC/USDT": Decimal("105")}, now_ms=close_at + 60_000)
+
+    assert len(result.closed) == 1
+    closed = result.closed[0]
+    assert closed.exit_reason == "stop"
+    assert closed.exit_price == Decimal("94")
+    assert closed.closed_at_ms == close_at
+    assert closed.realized_pnl == Decimal("-6")
+    assert harness.risk.positions() == ()
+    assert harness.delivery_store.get_pending_exit(signal.signal_id) is None
+
+
+def test_tick_replay_after_a_crash_before_the_risk_fill_uses_the_persisted_exit(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    signal = make_candidate()
+    harness.service.deliver(signal)
+    close_at = signal.created_at_ms + 60_000
+
+    def crash(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("simulated crash before the risk fill")
+
+    monkeypatch.setattr(harness.risk, "record_fill", crash)
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        harness.service.tick({"BTC/USDT": Decimal("94")}, now_ms=close_at)
+    monkeypatch.undo()
+
+    assert harness.risk.status().open_positions == 1
+    trade = harness.delivery_store.get_trade(signal.signal_id)
+    assert trade is not None and trade.is_open
+    pending = harness.delivery_store.get_pending_exit(signal.signal_id)
+    assert pending is not None
+    assert pending.exit_price == Decimal("94")
+
+    result = harness.service.tick({"BTC/USDT": Decimal("105")}, now_ms=close_at + 60_000)
+
+    assert len(result.closed) == 1
+    assert result.closed[0].exit_price == Decimal("94")
+    assert result.closed[0].exit_reason == "stop"
+    assert harness.risk.positions() == ()
+    assert harness.delivery_store.get_pending_exit(signal.signal_id) is None
 
 
 class _FlakySink:
