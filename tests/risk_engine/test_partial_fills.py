@@ -444,3 +444,139 @@ def test_a_legacy_partial_approval_fails_closed_without_fill_metadata(tmp_path) 
         assert service.positions() == ()
     finally:
         store.close()
+
+
+def test_a_fill_key_reused_with_a_different_payload_fails_closed(tmp_path) -> None:
+    store, service = make_service(str(tmp_path / "risk.sqlite"))
+    try:
+        approve(service)
+        service.record_fill("sig-1", open_fill(quantity="0.4", fee="0.1"), fill_key="k-1")
+
+        with pytest.raises(ApprovalError, match="different fill"):
+            service.record_fill("sig-1", open_fill(quantity="0.2", fee="0.1"), fill_key="k-1")
+
+        approval = store.load_approval("sig-1")
+        assert approval is not None
+        assert approval.filled_quantity == Decimal("0.4")
+        assert service.status().open_positions == 1
+    finally:
+        store.close()
+
+
+def test_a_fill_key_reused_for_another_signal_fails_closed(tmp_path) -> None:
+    store, service = make_service(str(tmp_path / "risk.sqlite"))
+    try:
+        approve(service)
+        second = service.check(
+            make_proposal(signal_id="sig-2", symbol="ETH/USDT"), make_instrument("ETH/USDT")
+        )
+        assert second.approved
+        service.record_fill("sig-1", open_fill(quantity="0.4", fee="0.1"), fill_key="shared")
+
+        with pytest.raises(ApprovalError, match="different fill"):
+            service.record_fill(
+                "sig-2",
+                open_fill(quantity="0.4", fee="0.1", symbol="ETH/USDT"),
+                fill_key="shared",
+            )
+        positions = service.positions()
+        assert [position.symbol for position in positions] == ["BTC/USDT"]
+    finally:
+        store.close()
+
+
+def test_a_replayed_fill_key_at_a_later_time_is_still_a_no_op(tmp_path) -> None:
+    store, service = make_service(str(tmp_path / "risk.sqlite"))
+    try:
+        approve(service)
+        service.record_fill("sig-1", open_fill(quantity="0.4", fee="0.1"), fill_key="k-4")
+        replay = service.record_fill(
+            "sig-1",
+            Fill(
+                FillAction.OPEN,
+                "BTC/USDT",
+                Decimal("0.4"),
+                Decimal("100"),
+                Decimal("0.1"),
+                NOW_MS + 10_000,
+            ),
+            fill_key="k-4",
+        )
+        assert replay.positions["BTC/USDT"].quantity == Decimal("0.4")
+    finally:
+        store.close()
+
+
+def test_a_legacy_fill_key_without_a_fingerprint_fails_closed(tmp_path) -> None:
+    path = tmp_path / "risk.sqlite"
+    store, service = make_service(str(path))
+    try:
+        approve(service)
+        service.record_fill("sig-1", open_fill(quantity="0.4", fee="0.1"), fill_key="k-legacy")
+    finally:
+        store.close()
+
+    with _sqlite(path) as conn:
+        conn.execute("UPDATE fill_keys SET payload_fingerprint = NULL WHERE fill_key = 'k-legacy'")
+
+    store2, service2 = make_service(str(path))
+    try:
+        with pytest.raises(ApprovalError, match="payload fingerprint"):
+            service2.record_fill("sig-1", open_fill(quantity="0.4", fee="0.1"), fill_key="k-legacy")
+        approval = store2.load_approval("sig-1")
+        assert approval is not None
+        assert approval.filled_quantity == Decimal("0.4")
+    finally:
+        store2.close()
+
+
+def test_an_existing_database_gains_the_fill_key_fingerprint_column(tmp_path) -> None:
+    path = tmp_path / "old-fill-keys.sqlite"
+    store = RiskStateStore(str(path))
+    store.close()
+    with _sqlite(path) as conn:
+        conn.execute("DROP TABLE fill_keys")
+        conn.execute(
+            """
+            CREATE TABLE fill_keys (
+                fill_key       TEXT PRIMARY KEY,
+                signal_id      TEXT NOT NULL,
+                recorded_at_ms INTEGER NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO fill_keys VALUES ('old-key', 'sig-old', ?)",
+            (NOW_MS,),
+        )
+
+    store2 = RiskStateStore(str(path))
+    try:
+        columns = {str(row["name"]) for row in store2._conn.execute("PRAGMA table_info(fill_keys)")}
+        assert "payload_fingerprint" in columns
+        with pytest.raises(ApprovalError, match="payload fingerprint"):
+            store2.verify_fill_key("old-key", "sig-old", open_fill(quantity="0.4"))
+    finally:
+        store2.close()
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("quantity", "nan"),
+        ("price", "inf"),
+        ("fee", "nan"),
+        ("base_fee", "nan"),
+    ],
+)
+def test_non_finite_fill_fields_are_rejected(tmp_path, field: str, value: str) -> None:
+    store, service = make_service(str(tmp_path / "risk.sqlite"))
+    try:
+        approve(service)
+        kwargs: dict[str, str] = {"quantity": "0.4"}
+        kwargs[field] = value
+        with pytest.raises(ApprovalError, match="finite"):
+            service.record_fill("sig-1", open_fill(**kwargs))
+        assert service.positions() == ()
+    finally:
+        store.close()

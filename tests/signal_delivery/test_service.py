@@ -618,3 +618,46 @@ def test_retry_outbox_rejects_invalid_parameters(harness: Harness) -> None:
         harness.service.retry_outbox(max_attempts=0)
     with pytest.raises(ValueError, match="backoff_ms"):
         harness.service.retry_outbox(backoff_ms=-1)
+
+
+def test_a_future_dated_signal_is_rejected_by_risk(harness: Harness) -> None:
+    from tests.signal_delivery.fakes import HOUR_MS
+
+    signal = make_candidate(start_ms=harness.clock.now + HOUR_MS)
+
+    outcome = harness.service.deliver(signal)
+
+    assert outcome.action is DeliveryAction.REJECTED
+    assert "stale_signal" in outcome.record.payload_json
+    assert harness.sinks[0].sent == []
+    assert harness.delivery_store.get_trade(signal.signal_id) is None
+    assert harness.risk.status().open_positions == 0
+
+
+def test_tick_rejects_a_backward_time_before_mutating(harness: Harness) -> None:
+    signal = make_candidate()
+    harness.service.deliver(signal)
+    at_ms = signal.created_at_ms + 60_000
+    harness.service.tick({"BTC/USDT": Decimal("105")}, now_ms=at_ms)
+
+    with pytest.raises(ValueError, match="earlier than the last mark"):
+        harness.service.tick({"BTC/USDT": Decimal("94")}, now_ms=at_ms - 30_000)
+
+    trade = harness.delivery_store.get_trade(signal.signal_id)
+    assert trade is not None and trade.is_open
+    assert harness.delivery_store.get_pending_exit(signal.signal_id) is None
+    assert harness.risk.status().open_positions == 1
+
+
+@pytest.mark.parametrize("price", ["nan", "inf", "-inf"])
+def test_tick_rejects_non_finite_prices_without_mutating(harness: Harness, price: str) -> None:
+    signal = make_candidate()
+    harness.service.deliver(signal)
+
+    with pytest.raises(ValueError, match="finite"):
+        harness.service.tick({"BTC/USDT": Decimal(price)}, now_ms=signal.created_at_ms + 60_000)
+
+    trade = harness.delivery_store.get_trade(signal.signal_id)
+    assert trade is not None and trade.is_open
+    assert harness.delivery_store.get_pending_exit(signal.signal_id) is None
+    assert harness.risk.status().open_positions == 1

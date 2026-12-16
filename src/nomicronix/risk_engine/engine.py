@@ -26,6 +26,9 @@ def _valid_proposal(proposal: TradeProposal) -> bool:
         return False
     if proposal.side is not Side.BUY:
         return False
+    for price in (proposal.entry_price, proposal.stop_price, proposal.target_price):
+        if not price.is_finite():
+            return False
     if proposal.entry_price <= 0 or proposal.stop_price <= 0:
         return False
     if proposal.target_price <= 0:

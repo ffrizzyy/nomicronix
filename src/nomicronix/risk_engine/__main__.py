@@ -161,7 +161,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         limits = load_limits(args.config)
         store = RiskStateStore(args.db)
         service = RiskService(store, limits, initial_cash=Decimal(args.cash))
-    except (ConfigError, OSError, ValueError) as exc:
+    except (ConfigError, OSError, ValueError, ArithmeticError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
@@ -194,7 +194,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             _print(_status_payload(service.status(now)))
             return 0
         raise ValueError(f"unknown command {args.handler}")
-    except (KeyError, OSError, StoreError, ValueError) as exc:
+    except (KeyError, OSError, StoreError, ValueError, ArithmeticError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     finally:

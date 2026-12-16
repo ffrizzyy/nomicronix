@@ -262,11 +262,23 @@ size is 1 unit (100 USDT notional), which is inside the 250 USDT position cap.
     consumption timestamp. Legacy partial approvals without reconstructable
     fill metadata fail closed on further fills.
   - `decisions`: append-only journal of every check, including rejected ones.
+  - `fill_keys`: durable idempotency keys with a canonical payload fingerprint
+    over signal id, action, symbol, quantity, price and fees. Timestamps are
+    excluded so crash replay remains idempotent. A reused key with a different
+    payload or another signal fails closed with `ApprovalError`; legacy rows
+    without a fingerprint also fail closed.
 - A UTC day rollover resets `day_start_equity` and `realized_pnl_today`. The
   kill switch does **not** reset on a day boundary.
 - `mark` updates current prices, recomputes equity, updates `peak_equity` and
   engages the kill switch if drawdown reaches the limit. Marks must be monotonic:
   a `now_ms` earlier than `last_mark_ms` is rejected without changing state.
+  `RiskService.mark` rejects an empty price map and non-finite or non-positive
+  prices before loading or saving state, so a stale mark clock cannot be
+  refreshed without a real price.
+- All prices, quantities, fees and initial cash must be finite `Decimal` values.
+  A proposal with non-finite prices is rejected as `INVALID_PROPOSAL`; fills and
+  marks with non-finite values raise `ApprovalError` or `ValueError` without
+  changing state.
 - A drawdown breach is fail-closed in `check` even if `mark` has not persisted it
   yet: the decision is `MAX_DRAWDOWN` and the service persists the kill switch in
   the same transaction.

@@ -151,7 +151,11 @@ def _price_map(path: str | None, values: Sequence[str] | None) -> dict[str, Deci
     if not prices:
         raise ValueError("at least one price is required")
     for symbol, price in prices.items():
-        if not symbol.strip() or price <= 0:
+        if not symbol.strip():
+            raise ValueError("price symbol must not be empty")
+        if not price.is_finite():
+            raise ValueError(f"price for {symbol!r} must be finite")
+        if price <= 0:
             raise ValueError(f"price for {symbol!r} must be positive")
     return prices
 
@@ -166,7 +170,7 @@ def _outcome_line(outcome: DeliveryOutcome) -> str:
         try:
             payload = json.loads(outcome.record.payload_json)
             notification = notification_from_payload(payload)
-        except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError, ArithmeticError):
             return line
         return f"{line} ({', '.join(notification.reasons)})"
     if outcome.record.error:

@@ -632,3 +632,11 @@ def test_retry_bad_attempt_arguments_return_one(
 ) -> None:
     assert main(["retry", *storage(tmp_path), "--sink", "console", *extra]) == 1
     assert "error:" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf"])
+def test_non_finite_tick_price_returns_one(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], value: str
+) -> None:
+    assert main(["tick", "--price", f"BTC/USDT={value}", "--at", "1", *storage(tmp_path)]) == 1
+    assert "finite" in capsys.readouterr().err

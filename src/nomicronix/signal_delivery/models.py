@@ -42,8 +42,15 @@ class DeliveryAction(StrEnum):
 
 
 def _positive(name: str, value: Decimal) -> None:
+    if not value.is_finite():
+        raise ValueError(f"{name} must be finite, got {value}")
     if value <= 0:
         raise ValueError(f"{name} must be positive, got {value}")
+
+
+def _finite(name: str, value: Decimal | None) -> None:
+    if value is not None and not value.is_finite():
+        raise ValueError(f"{name} must be finite, got {value}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +63,8 @@ class InstrumentRules:
 
     def __post_init__(self) -> None:
         _positive("quantity_step", self.quantity_step)
+        _finite("min_quantity", self.min_quantity)
+        _finite("min_notional", self.min_notional)
         if self.min_quantity < 0:
             raise ValueError("min_quantity must not be negative")
         if self.min_notional < 0:
@@ -115,6 +124,13 @@ class Notification:
             raise ValueError("created_at_ms must be positive")
         if self.expires_at_ms <= self.created_at_ms:
             raise ValueError("expires_at_ms must be after created_at_ms")
+        for name in (
+            "approved_quantity",
+            "approved_notional",
+            "risk_amount",
+            "reward_risk",
+        ):
+            _finite(name, getattr(self, name))
         if self.approved_quantity < 0 or self.approved_notional < 0:
             raise ValueError("approved size must not be negative")
         if self.risk_amount < 0 or self.reward_risk < 0:
@@ -163,6 +179,8 @@ class PaperTrade:
             raise ValueError("a paper trade is either fully open or fully closed")
         if self.exit_reason is not None and self.exit_reason not in {"stop", "target"}:
             raise ValueError("exit_reason must be stop or target")
+        _finite("exit_price", self.exit_price)
+        _finite("realized_pnl", self.realized_pnl)
 
     @property
     def is_open(self) -> bool:
@@ -186,6 +204,7 @@ class PendingExit:
         if not self.signal_id.strip():
             raise ValueError("pending exit needs a signal id")
         _positive("exit_price", self.exit_price)
+        _finite("realized_pnl", self.realized_pnl)
         if self.exit_reason not in {"stop", "target"}:
             raise ValueError("pending exit reason must be stop or target")
         if self.closed_at_ms <= 0:

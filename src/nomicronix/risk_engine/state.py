@@ -36,6 +36,8 @@ class PortfolioState:
 
     @classmethod
     def new(cls, cash: Decimal, now_ms: int) -> PortfolioState:
+        if not cash.is_finite():
+            raise ValueError("initial cash must be finite")
         if cash <= 0:
             raise ValueError("initial cash must be positive")
         return cls(
@@ -78,8 +80,13 @@ class PortfolioState:
                 f"mark time {now_ms} is earlier than the last mark {self.last_mark_ms}"
             )
         for symbol, price in prices.items():
+            if not symbol.strip():
+                raise ValueError("mark symbol must not be empty")
+            if not price.is_finite():
+                raise ValueError(f"price for {symbol} must be finite")
             if price <= 0:
                 raise ValueError(f"price for {symbol} must be positive")
+        for symbol, price in prices.items():
             position = self.positions.get(symbol)
             if position is not None:
                 self.positions[symbol] = Position(
@@ -123,6 +130,16 @@ class PortfolioState:
     ) -> None:
         if fill.action is not FillAction.OPEN:
             raise ValueError("apply_open requires an OPEN fill")
+        for name, value in (
+            ("quantity", fill.quantity),
+            ("price", fill.price),
+            ("fee", fill.fee),
+            ("base_fee", fill.base_fee),
+            ("stop_price", stop_price),
+            ("target_price", target_price),
+        ):
+            if not value.is_finite():
+                raise ValueError(f"open fill {name} must be finite")
         if fill.quantity <= 0 or fill.price <= 0:
             raise ValueError("open fill quantity and price must be positive")
         if fill.fee < 0 or fill.base_fee < 0:
@@ -178,6 +195,14 @@ class PortfolioState:
             raise ValueError(f"no open position for signal {signal_id}")
         if fill.symbol != position.symbol:
             raise ValueError("close fill symbol does not match the position")
+        for name, value in (
+            ("quantity", fill.quantity),
+            ("price", fill.price),
+            ("fee", fill.fee),
+            ("base_fee", fill.base_fee),
+        ):
+            if not value.is_finite():
+                raise ValueError(f"close fill {name} must be finite")
         if fill.quantity <= 0 or fill.price <= 0:
             raise ValueError("close fill quantity and price must be positive")
         if fill.fee < 0 or fill.base_fee < 0:

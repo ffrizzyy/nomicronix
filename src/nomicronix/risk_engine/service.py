@@ -33,6 +33,8 @@ class RiskService:
         initial_cash: Decimal = Decimal("1000"),
         clock: Callable[[], int] = utc_now_ms,
     ) -> None:
+        if not initial_cash.is_finite():
+            raise ValueError("initial_cash must be finite")
         if initial_cash <= 0:
             raise ValueError("initial_cash must be positive")
         self._store = store
@@ -113,6 +115,15 @@ class RiskService:
         return any(position.symbol == symbol for position in self.positions(now_ms))
 
     def mark(self, prices: Mapping[str, Decimal], now_ms: int | None = None) -> RiskStatus:
+        if not prices:
+            raise ValueError("at least one price is required")
+        for symbol, price in prices.items():
+            if not symbol.strip():
+                raise ValueError("mark symbol must not be empty")
+            if not price.is_finite():
+                raise ValueError(f"price for {symbol} must be finite")
+            if price <= 0:
+                raise ValueError(f"price for {symbol} must be positive")
         now = self._now(now_ms)
         state = self._load(now)
         state.mark(prices, now, self._limits)
@@ -125,6 +136,10 @@ class RiskService:
         instrument: Instrument,
         now_ms: int | None = None,
     ) -> RiskDecision:
+        if self._store.load_approval(proposal.signal_id) is not None:
+            raise ApprovalError(
+                f"signal {proposal.signal_id} already has an approval; use a new signal_id"
+            )
         now = self._now(now_ms)
         state = self._load(now)
         snapshot = state.snapshot(state.last_mark_ms)
@@ -143,13 +158,21 @@ class RiskService:
         fill_key: str | None = None,
     ) -> PortfolioState:
         now = self._now(now_ms)
+        for name, value in (
+            ("quantity", fill.quantity),
+            ("price", fill.price),
+            ("fee", fill.fee),
+            ("base_fee", fill.base_fee),
+        ):
+            if not value.is_finite():
+                raise ApprovalError(f"fill {name} must be finite")
         if fill.quantity <= 0:
             raise ApprovalError("fill quantity must be positive")
         if fill.price <= 0:
             raise ApprovalError("fill price must be positive")
         if fill.fee < 0 or fill.base_fee < 0:
             raise ApprovalError("fill fees must not be negative")
-        if fill_key is not None and self._store.has_fill_key(fill_key):
+        if fill_key is not None and self._store.verify_fill_key(fill_key, signal_id, fill):
             # The same exchange increment was already committed. Returning the
             # current state makes a crash between the risk and execution writes
             # safe to replay.

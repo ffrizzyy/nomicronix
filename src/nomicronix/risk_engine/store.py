@@ -78,7 +78,8 @@ CREATE TABLE IF NOT EXISTS decisions (
 CREATE TABLE IF NOT EXISTS fill_keys (
     fill_key       TEXT PRIMARY KEY,
     signal_id      TEXT NOT NULL,
-    recorded_at_ms INTEGER NOT NULL
+    recorded_at_ms INTEGER NOT NULL,
+    payload_fingerprint TEXT
 );
 
 CREATE INDEX IF NOT EXISTS decisions_signal_idx ON decisions (signal_id);
@@ -113,6 +114,29 @@ def _kill_from_json(raw: str | None) -> KillSwitch | None:
         reason=str(data["reason"]),
         engaged_at_ms=int(data["engaged_at_ms"]),
         engaged_by=str(data["engaged_by"]),
+    )
+
+
+def _decimal_text(value: Decimal) -> str:
+    if value == 0:
+        return "0"
+    text = format(value, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def _fill_fingerprint(signal_id: str, fill: Fill) -> str:
+    return _json(
+        {
+            "signal_id": signal_id,
+            "action": fill.action.value,
+            "symbol": fill.symbol,
+            "quantity": _decimal_text(fill.quantity),
+            "price": _decimal_text(fill.price),
+            "fee": _decimal_text(fill.fee),
+            "base_fee": _decimal_text(fill.base_fee),
+        }
     )
 
 
@@ -181,6 +205,11 @@ class RiskStateStore:
              WHERE filled_quantity = '0'
             """
         )
+        fill_columns = {
+            str(row["name"]) for row in self._conn.execute("PRAGMA table_info(fill_keys)")
+        }
+        if "payload_fingerprint" not in fill_columns:
+            self._conn.execute("ALTER TABLE fill_keys ADD COLUMN payload_fingerprint TEXT")
 
     def close(self) -> None:
         self._conn.close()
@@ -297,14 +326,13 @@ class RiskStateStore:
         now_ms: int,
     ) -> None:
         with self.transaction() as conn:
-            if decision.approved:
-                existing = conn.execute(
-                    "SELECT 1 FROM approvals WHERE signal_id = ?", (decision.signal_id,)
-                ).fetchone()
-                if existing is not None:
-                    raise ApprovalError(
-                        f"signal {decision.signal_id} already has an approval; use a new signal_id"
-                    )
+            existing = conn.execute(
+                "SELECT 1 FROM approvals WHERE signal_id = ?", (decision.signal_id,)
+            ).fetchone()
+            if existing is not None:
+                raise ApprovalError(
+                    f"signal {decision.signal_id} already has an approval; use a new signal_id"
+                )
             self._save_state(conn, state, now_ms)
             conn.execute(
                 """
@@ -389,15 +417,22 @@ class RiskStateStore:
         approval: Approval | None = None,
         fill_key: str | None = None,
     ) -> bool:
+        fingerprint = _fill_fingerprint(signal_id, fill)
         with self.transaction() as conn:
             if fill_key is not None:
-                cursor = conn.execute(
-                    "INSERT OR IGNORE INTO fill_keys (fill_key, signal_id, recorded_at_ms)"
-                    " VALUES (?, ?, ?)",
-                    (fill_key, signal_id, now_ms),
-                )
-                if cursor.rowcount != 1:
+                existing = conn.execute(
+                    "SELECT signal_id, payload_fingerprint FROM fill_keys WHERE fill_key = ?",
+                    (fill_key,),
+                ).fetchone()
+                if existing is not None:
+                    self._check_fill_key_row(existing, fill_key, signal_id, fingerprint)
                     return False
+                conn.execute(
+                    "INSERT INTO fill_keys"
+                    " (fill_key, signal_id, recorded_at_ms, payload_fingerprint)"
+                    " VALUES (?, ?, ?, ?)",
+                    (fill_key, signal_id, now_ms, fingerprint),
+                )
             if fill.action is FillAction.OPEN:
                 if approval is None:
                     raise ApprovalError("an OPEN fill requires an approval")
@@ -448,6 +483,31 @@ class RiskStateStore:
                     )
             self._save_state(conn, state, now_ms)
             return True
+
+    def _check_fill_key_row(
+        self,
+        row: sqlite3.Row,
+        fill_key: str,
+        signal_id: str,
+        fingerprint: str,
+    ) -> None:
+        stored = row["payload_fingerprint"]
+        if stored is None:
+            raise ApprovalError(
+                f"fill key {fill_key} has no stored payload fingerprint; refusing to replay"
+            )
+        if str(row["signal_id"]) != signal_id or str(stored) != fingerprint:
+            raise ApprovalError(f"fill key {fill_key} was already used for a different fill")
+
+    def verify_fill_key(self, fill_key: str, signal_id: str, fill: Fill) -> bool:
+        row = self._conn.execute(
+            "SELECT signal_id, payload_fingerprint FROM fill_keys WHERE fill_key = ?",
+            (fill_key,),
+        ).fetchone()
+        if row is None:
+            return False
+        self._check_fill_key_row(row, fill_key, signal_id, _fill_fingerprint(signal_id, fill))
+        return True
 
     def has_fill_key(self, fill_key: str) -> bool:
         row = self._conn.execute(

@@ -118,7 +118,15 @@ cannot receive an approval that is missing from the journal.
 
 `record_fill` records a piece of an approval. An unknown or already-consumed
 `signal_id` raises `ApprovalError`. An OPEN fill must match the approved symbol
-and satisfy `0 < quantity <= approved_quantity - filled_quantity`.
+and satisfy `0 < quantity <= approved_quantity - filled_quantity`. Quantities,
+prices and fees must be finite `Decimal` values.
+
+`fill_key` makes a retry idempotent only for the same payload. The durable
+`fill_keys` table stores a canonical fingerprint over signal id, action, symbol,
+quantity, price, quote fee and base fee (timestamps are excluded so crash
+replay stays idempotent). Reusing a key for a different payload, another
+signal, or a legacy row without a fingerprint raises `ApprovalError` instead of
+silently dropping the fill.
 
 ## Partial fills
 
@@ -246,7 +254,11 @@ an empty allowlist and malformed TOML.
   reset the kill switch.
 - `mark` updates current prices, recomputes equity, raises the peak and engages the
   kill switch if drawdown reaches the limit. Marks must be monotonic: a timestamp
-  earlier than `last_mark_ms` is rejected without changing state.
+  earlier than `last_mark_ms` is rejected without changing state. `RiskService.mark`
+  also rejects an empty price map (so an empty CLI mark cannot refresh the clock)
+  and non-finite or non-positive prices before loading or saving state.
+- All prices, quantities, fees and initial cash must be finite `Decimal` values.
+  Non-finite values are invalid proposals or clean input errors, never NaN state.
 - A drawdown breach is also fail-closed inside `check`; the decision and the
   kill-switch state are written in the same transaction.
 
@@ -256,8 +268,9 @@ an empty allowlist and malformed TOML.
 - Corrupt or inconsistent state: surfaces as `StoreError`; the check fails, it does
   not silently approve.
 - Rejected check: journaled, but no approval row is created.
-- Re-checking an already-approved `signal_id`: `ApprovalError`; no second
-  approval or state change. Use a new signal id for a new trade.
+- Re-checking a `signal_id` that already has an approval: `ApprovalError`; the new
+  check is not journaled, and no second approval or state change is allowed even
+  if the new proposal would have been rejected. Use a new signal id for a new trade.
 - Duplicate fill or unknown approval: `ApprovalError`.
 - Overfill or a fill for the wrong symbol: `ApprovalError`, no state change.
 - Expiring an unknown or already-consumed approval: `ApprovalError`.

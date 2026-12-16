@@ -74,6 +74,7 @@ open a paper trade on approval and persist the outbox.
 - [x] Re-running the same file does not duplicate delivery or trades
 - [x] A pending/failed row resends without re-checking risk
 - [x] Pending/failed rows retry with bounded attempts and exponential backoff
+- [x] Future-dated signals are rejected as stale rather than accepted at their future timestamp
 
 **Verification:** `uv run pytest tests/signal_delivery/test_service.py`
 
@@ -93,6 +94,7 @@ report delivery/paper totals.
 - [x] A gap below the stop closes at the worse price
 - [x] Closes call `RiskService.record_fill` with the full quantity
 - [x] A replay after a crash uses the persisted exit even if the mark changed
+- [x] Backward tick time and non-finite prices are rejected before mutating pending exits or fills
 - [x] The report totals match the ledger
 
 **Verification:** `uv run pytest tests/signal_delivery/test_service.py tests/signal_delivery/test_report.py`

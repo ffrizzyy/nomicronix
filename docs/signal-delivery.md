@@ -96,7 +96,9 @@ For each signal in file order:
 2. If an approval for `signal_id` already exists (a crash left it behind),
    skip the mark/check pair and recover from the stored decision; otherwise mark
    the risk account at the signal's candle close with its entry price and build
-   a `TradeProposal`.
+   a `TradeProposal`. A future-dated signal (created after the local clock) is
+   checked at the current clock instead, so risk rejects it as `stale_signal`
+   rather than accepting state from the future.
 3. Call `RiskService.check` with `now_ms = signal.created_at_ms`.
 4. If rejected: store a `rejected` outbox row and never send a trade alert.
 5. If approved: call `RiskService.record_fill` with one full OPEN fill at the
@@ -147,7 +149,10 @@ price:
 
 Stops are checked before targets, so a candle that crosses both is treated
 conservatively. A gap below the stop fills at the worse price. Before calling
-risk, `tick` stores the chosen exit in `pending_exits`; if the process crashes
+risk, `tick` validates the price map (non-empty, finite, positive) and rejects a
+timestamp earlier than the risk account's last mark, so no pending exit or fill
+is mutated for a backward clock. Then it stores the chosen exit in
+`pending_exits`; if the process crashes
 before the paper trade closes, the next `tick` replays that stored exit rather
 than recomputing one from the new mark. Closing a trade is a full
 `RiskService.record_fill` CLOSE with zero fee. v1 ignores partial fills and
@@ -377,7 +382,9 @@ without a `[promotion]` table uses the readiness defaults above.
 ## Guarantees
 
 - **Risk decides.** No tradeable alert exists without an approved
-  `RiskDecision`; no position opens except through `record_fill`.
+  `RiskDecision`; no position opens except through `record_fill`. Prices and
+  model figures must be finite `Decimal` values; NaN or Infinity is rejected as
+  bad input or a failed notification.
 - **Deterministic replay.** Signal time is the candle close, not the wall clock.
   Re-running the same file with the same databases changes nothing.
 - **Auditable.** Every consumed signal has an outbox row, and every paper trade

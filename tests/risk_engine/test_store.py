@@ -250,3 +250,49 @@ def test_readonly_store_does_not_initialize_an_empty_database(tmp_path) -> None:
             readonly.load_state(NOW_MS, Decimal("1000"))
     finally:
         readonly.close()
+
+
+def test_rechecking_an_approved_signal_id_rejects_any_new_decision(tmp_path) -> None:
+    store, service = make_service(str(tmp_path / "risk.sqlite"))
+    try:
+        assert service.check(make_proposal(), make_instrument()).approved
+
+        with pytest.raises(ApprovalError, match="already has an approval"):
+            service.check(make_proposal(target="105"), make_instrument())
+
+        assert store.decision_count() == 1
+        approval = store.load_approval("sig-1")
+        assert approval is not None
+        assert approval.quantity == Decimal("1")
+    finally:
+        store.close()
+
+
+def test_an_empty_mark_is_rejected_without_refreshing_the_clock(tmp_path) -> None:
+    store, service = make_service(str(tmp_path / "risk.sqlite"))
+    try:
+        before = service.status(now_ms=NOW_MS)
+        with pytest.raises(ValueError, match="at least one price"):
+            service.mark({}, now_ms=NOW_MS + 5_000)
+        after = service.status(now_ms=NOW_MS + 5_000)
+        assert after.last_mark_ms == before.last_mark_ms == NOW_MS
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("price", ["nan", "inf", "-inf"])
+def test_a_non_finite_mark_is_rejected_without_changing_state(tmp_path, price: str) -> None:
+    store, service = make_service(str(tmp_path / "risk.sqlite"))
+    try:
+        service.check(make_proposal(), make_instrument())
+        service.record_fill("sig-1", open_fill())
+        before = service.status(now_ms=NOW_MS)
+
+        with pytest.raises(ValueError, match="finite"):
+            service.mark({"BTC/USDT": Decimal(price)}, now_ms=NOW_MS + 5_000)
+
+        after = service.status(now_ms=NOW_MS + 5_000)
+        assert after.last_mark_ms == before.last_mark_ms
+        assert after.exposure == before.exposure
+    finally:
+        store.close()

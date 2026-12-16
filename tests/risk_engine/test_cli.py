@@ -140,3 +140,33 @@ def test_invalid_price_override_returns_one(tmp_path, capsys) -> None:
     proposal = write_json(tmp_path / "proposal.json", proposal_data())
     assert main(["check", *base_args(tmp_path), "--proposal", proposal, "--price", "bad"]) == 1
     assert "SYMBOL=PRICE" in capsys.readouterr().err
+
+
+def test_mark_rejects_empty_and_non_finite_prices(tmp_path, capsys) -> None:
+    empty = write_json(tmp_path / "empty.json", {})
+    assert main(["mark", *base_args(tmp_path), "--prices", empty]) == 1
+    assert "at least one price" in capsys.readouterr().err
+
+    non_finite = write_json(tmp_path / "nan.json", {"BTC/USDT": "nan"})
+    assert main(["mark", *base_args(tmp_path), "--prices", non_finite]) == 1
+    assert "finite" in capsys.readouterr().err
+
+
+def test_malformed_decimal_arguments_return_one(tmp_path, capsys) -> None:
+    proposal = write_json(tmp_path / "proposal.json", proposal_data())
+    assert (
+        main(["check", *base_args(tmp_path), "--proposal", proposal, "--price", "BTC/USDT=abc"])
+        == 1
+    )
+    assert "error:" in capsys.readouterr().err
+
+    malformed = write_json(tmp_path / "malformed.json", proposal_data(entry_price="abc"))
+    assert main(["check", *base_args(tmp_path), "--proposal", malformed]) == 1
+    assert "error:" in capsys.readouterr().err
+
+
+def test_non_finite_proposal_is_rejected_by_risk(tmp_path, capsys) -> None:
+    proposal = write_json(tmp_path / "proposal.json", proposal_data(entry_price="nan"))
+    code = main(["check", *base_args(tmp_path), "--proposal", proposal, "--price", "BTC/USDT=100"])
+    assert code == 2
+    assert "invalid_proposal" in capsys.readouterr().out

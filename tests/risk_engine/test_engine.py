@@ -1,5 +1,7 @@
 from decimal import Decimal
 
+import pytest
+
 from nomicronix.risk_engine.engine import evaluate
 from nomicronix.risk_engine.models import KillSwitch, RejectReason
 from tests.risk_engine.fakes import (
@@ -162,3 +164,11 @@ def test_notional_cap_is_explained_in_trace() -> None:
     decision = evaluate_default(proposal=make_proposal(entry="10", stop="9.9", target="10.2"))
     assert decision.approved
     assert "capped_by_notional=True" in decision.rule_trace
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf"])
+def test_a_non_finite_proposal_price_is_an_invalid_proposal(value: str) -> None:
+    decision = evaluate_default(proposal=make_proposal(entry=value))
+    assert not decision.approved
+    assert RejectReason.INVALID_PROPOSAL in decision.reasons
+    assert decision.approved_quantity == Decimal("0")

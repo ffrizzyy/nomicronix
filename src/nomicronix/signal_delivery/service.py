@@ -92,7 +92,7 @@ class DeliveryService:
             if not isinstance(payload, dict):
                 raise ValueError("payload must be an object")
             notification = notification_from_payload(payload)
-        except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError, ArithmeticError) as exc:
             message = f"stored notification is invalid: {exc}"
             self._store.mark_status(
                 record.signal_id,
@@ -140,7 +140,10 @@ class DeliveryService:
                 return DeliveryOutcome(record=existing, action=DeliveryAction.SKIPPED)
             return self._send(existing, DeliveryAction.RETRIED)
 
-        now = signal.created_at_ms if now_ms is None else now_ms
+        if now_ms is None:
+            now = min(signal.created_at_ms, self._clock())
+        else:
+            now = now_ms
         approval = self._risk.approval(signal.signal_id)
         if approval is None:
             self._risk.mark({signal.symbol: signal.entry_price}, now_ms=now)
@@ -340,10 +343,17 @@ class DeliveryService:
         if not prices:
             raise ValueError("at least one price is required")
         for symbol, price in prices.items():
+            if not symbol.strip():
+                raise ValueError("price symbol must not be empty")
+            if not price.is_finite():
+                raise ValueError(f"price for {symbol} must be finite")
             if price <= 0:
                 raise ValueError(f"price for {symbol} must be positive")
 
         now = self._clock() if now_ms is None else now_ms
+        last_mark_ms = self._risk.status(now_ms=now).last_mark_ms
+        if now < last_mark_ms:
+            raise ValueError(f"tick time {now} is earlier than the last mark {last_mark_ms}")
         closed: list[PaperTrade] = []
         for trade in self._store.open_trades():
             pending = self._store.get_pending_exit(trade.signal_id)

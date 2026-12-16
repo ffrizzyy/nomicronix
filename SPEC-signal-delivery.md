@@ -95,7 +95,9 @@ For each signal in file order:
 2. If an approval for `signal_id` already exists, recover from the stored
    decision instead of marking and checking again; otherwise mark the risk
    account at the signal's candle close with the signal entry price and build a
-   `TradeProposal`.
+   `TradeProposal`. A future-dated signal (created after the local clock) is
+   evaluated at the local clock so risk rejects it as `stale_signal` instead of
+   accepting future state.
 3. Call `RiskService.check` with `now_ms = signal.created_at_ms`.
 4. If rejected: store a `rejected` outbox row and do not send a trade alert.
 5. If approved: call `RiskService.record_fill` with one full OPEN fill at the
@@ -134,6 +136,10 @@ price:
 - `price <= stop`: close at `min(stop, price)` with reason `stop`.
 - `price >= target`: close at `target` with reason `target`.
 - otherwise leave it open and mark the risk account.
+
+Prices must be non-empty, positive and finite. `tick` rejects a timestamp
+earlier than the risk account's last mark before writing any pending exit or
+risk fill; replaying a persisted exit still uses its original close time.
 
 Stops are checked before targets. This is conservative and deterministic. The
 chosen exit is persisted in `pending_exits` before the risk call, so replay

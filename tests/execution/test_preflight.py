@@ -553,7 +553,7 @@ def seed_risk_db(path: Path, *, engage_kill: bool = False) -> None:
             initial_cash=Decimal("1000"),
             clock=lambda: now_ms,
         )
-        risk.mark({}, now_ms=now_ms)
+        risk.mark({"BTC/USDT": Decimal("100")}, now_ms=now_ms)
         if engage_kill:
             risk.engage_kill_switch("manual stop", now_ms=now_ms)
     finally:

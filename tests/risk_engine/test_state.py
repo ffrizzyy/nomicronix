@@ -234,3 +234,39 @@ def test_manual_kill_does_not_replace_an_existing_reason() -> None:
 def test_kill_switch_dataclass_can_be_compared() -> None:
     kill = KillSwitch("manual", NOW_MS, "owner")
     assert kill == KillSwitch("manual", NOW_MS, "owner")
+
+
+def test_mark_validates_all_prices_before_mutating_any_position() -> None:
+    state = PortfolioState.new(Decimal("1000"), NOW_MS)
+    state.apply_open("sig-1", open_fill(), stop_price=Decimal("95"), target_price=Decimal("115"))
+
+    with pytest.raises(ValueError, match="finite"):
+        state.mark(
+            {"BTC/USDT": Decimal("110"), "ETH/USDT": Decimal("nan")},
+            NOW_MS + 1,
+            RiskLimits(),
+        )
+
+    assert state.positions["BTC/USDT"].current_price == Decimal("100")
+    assert state.last_mark_ms == NOW_MS
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf"])
+def test_new_state_and_fills_reject_non_finite_decimals(value: str) -> None:
+    with pytest.raises(ValueError, match="finite"):
+        PortfolioState.new(Decimal(value), NOW_MS)
+    state = PortfolioState.new(Decimal("1000"), NOW_MS)
+    with pytest.raises(ValueError, match="finite"):
+        state.apply_open(
+            "sig-1",
+            open_fill(price=value),
+            stop_price=Decimal("95"),
+            target_price=Decimal("115"),
+        )
+    with pytest.raises(ValueError, match="finite"):
+        state.apply_open(
+            "sig-1",
+            open_fill(base_fee=value),
+            stop_price=Decimal("95"),
+            target_price=Decimal("115"),
+        )

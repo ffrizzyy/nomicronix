@@ -66,6 +66,7 @@ rollover, open/close fills, drawdown auto-kill and manual resume.
 **Acceptance criteria:**
 - [x] Marking updates equity, peak and last mark time
 - [x] A mark timestamp earlier than the last mark is rejected without changing state
+- [x] Non-finite or non-positive marks and fills are rejected without partial mutation
 - [x] A 10% drawdown engages the kill switch exactly once
 - [x] A UTC day rollover resets the daily loss budget but not the kill switch
 - [x] Open/close fills update cash, positions and realized P&L correctly
@@ -88,6 +89,8 @@ rollover, open/close fills, drawdown auto-kill and manual resume.
 - [x] Restart preserves cash, positions, peak, day state and kill switch
 - [x] Every check writes one decision row, approved or rejected
 - [x] Approvals are single-use; unknown/duplicate fills are rejected
+- [x] Re-checking an approved signal id is rejected even when the new proposal would fail
+- [x] Empty marks cannot refresh the stale-state clock
 - [x] A drawdown check persists the kill switch and decision atomically
 
 **Verification:** `uv run pytest tests/risk_engine/test_store.py`
@@ -257,6 +260,7 @@ canceled remainder to be expired.
 - [x] `expire_approval` blocks every later fill on a canceled remainder
 - [x] A partial CLOSE reduces the position and realizes P&L proportionally
 - [x] Existing v1 databases gain `filled_quantity` without data loss
+- [x] Fill keys store a payload fingerprint; mismatched or legacy keys fail closed
 - [x] 90% module coverage, ruff and mypy pass
 
 **Verification:** `uv run pytest tests/risk_engine -q

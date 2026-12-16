@@ -117,3 +117,54 @@ def _trade() -> PaperTrade:
 
 def _trade_fields(trade: PaperTrade) -> dict[str, object]:
     return {field: getattr(trade, field) for field in trade.__dataclass_fields__}
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"quantity_step": Decimal("nan")}, "finite"),
+        ({"min_quantity": Decimal("inf")}, "finite"),
+        ({"min_notional": Decimal("-inf")}, "finite"),
+    ],
+)
+def test_instrument_rules_reject_non_finite_values(
+    kwargs: dict[str, Decimal], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        InstrumentRules(**kwargs)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("entry_price", Decimal("nan")),
+        ("approved_quantity", Decimal("inf")),
+        ("approved_notional", Decimal("nan")),
+        ("risk_amount", Decimal("inf")),
+        ("reward_risk", Decimal("nan")),
+    ],
+)
+def test_notification_rejects_non_finite_decimals(field: str, value: Decimal) -> None:
+    notification = make_notification()
+    with pytest.raises(ValueError, match="finite"):
+        Notification(**{**_fields(notification), field: value})
+
+
+def test_paper_trade_rejects_non_finite_exit_fields() -> None:
+    trade = _trade()
+    with pytest.raises(ValueError, match="finite"):
+        replace(
+            trade,
+            closed_at_ms=trade.opened_at_ms + 60_000,
+            exit_price=Decimal("nan"),
+            exit_reason="target",
+            realized_pnl=Decimal("1"),
+        )
+    with pytest.raises(ValueError, match="finite"):
+        replace(
+            trade,
+            closed_at_ms=trade.opened_at_ms + 60_000,
+            exit_price=Decimal("115"),
+            exit_reason="target",
+            realized_pnl=Decimal("inf"),
+        )
