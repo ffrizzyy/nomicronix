@@ -306,7 +306,18 @@ def _recover_flatten_sells(
                     ) from exc
             requested_raw = event.payload.get("requested_quantity")
             if requested_raw is not None:
-                requested = Decimal(str(requested_raw))
+                try:
+                    requested = Decimal(str(requested_raw))
+                except (ArithmeticError, ValueError) as exc:
+                    raise ExchangeError(
+                        "flatten sell event has an invalid requested quantity",
+                        code="bad_event",
+                    ) from exc
+                if not requested.is_finite() or requested <= 0:
+                    raise ExchangeError(
+                        "flatten sell event has a non-positive requested quantity",
+                        code="bad_event",
+                    )
             elif position is not None:
                 requested = position.quantity
             else:
@@ -363,6 +374,14 @@ def _recover_flatten_sells(
             )
             blocked.add(signal_id)
     return blocked
+
+
+def _fill_error(exc: Exception) -> ExchangeError:
+    if isinstance(exc, ExchangeError):
+        return exc
+    if isinstance(exc, ApprovalError):
+        return ExchangeError(f"flatten fill was refused by risk: {exc}", code="risk_refused")
+    return ExchangeError(f"flatten fill was refused: {exc}", code="bad_fill")
 
 
 def _error(
@@ -469,11 +488,30 @@ def flatten(
                 },
             )
             continue
+        if canceled_order.status is OrderStatus.OPEN:
+            _error(
+                store,
+                now,
+                errors,
+                event_intent_id=event_intent_id,
+                subject=order.client_order_id,
+                stage="cancel_apply",
+                exc=ExchangeError(
+                    "open order is still open after cancel",
+                    code="still_open",
+                ),
+                payload={
+                    "client_order_id": order.client_order_id,
+                    "exchange_order_id": order.exchange_order_id,
+                    "symbol": order.symbol,
+                },
+            )
+            continue
         canceled.append(order.client_order_id)
         if intent is not None:
             try:
                 reporter.apply(intent, canceled_order, now_ms=now)
-            except ExchangeError as exc:
+            except (ExchangeError, ApprovalError, ValueError) as exc:
                 _error(
                     store,
                     now,
@@ -481,7 +519,7 @@ def flatten(
                     event_intent_id=event_intent_id,
                     subject=order.client_order_id,
                     stage="cancel_apply",
-                    exc=exc,
+                    exc=_fill_error(exc),
                     payload={
                         "client_order_id": order.client_order_id,
                         "exchange_order_id": order.exchange_order_id,
@@ -768,6 +806,26 @@ def flatten(
                         "symbol": position.symbol,
                     },
                 )
+                continue
+            if order.status is OrderStatus.OPEN:
+                _error(
+                    store,
+                    now,
+                    errors,
+                    event_intent_id=position_intent_id,
+                    subject=position.signal_id,
+                    stage="sell_cancel",
+                    exc=ExchangeError(
+                        "flatten sell is still open after cancel",
+                        code="still_open",
+                    ),
+                    payload={
+                        "client_order_id": client_order_id,
+                        "exchange_order_id": order.exchange_order_id,
+                        "symbol": position.symbol,
+                    },
+                )
+                continue
 
         try:
             if order.client_order_id != client_order_id:
@@ -852,6 +910,23 @@ def flatten(
                 subject=position.signal_id,
                 stage="sell",
                 exc=exc,
+                payload={
+                    "client_order_id": client_order_id,
+                    "exchange_order_id": order.exchange_order_id,
+                    "symbol": position.symbol,
+                    "status": str(order.status),
+                    "filled_quantity": str(order.filled_quantity),
+                },
+            )
+        except (ApprovalError, ValueError) as exc:
+            _error(
+                store,
+                now,
+                errors,
+                event_intent_id=position_intent_id,
+                subject=position.signal_id,
+                stage="sell",
+                exc=_fill_error(exc),
                 payload={
                     "client_order_id": client_order_id,
                     "exchange_order_id": order.exchange_order_id,

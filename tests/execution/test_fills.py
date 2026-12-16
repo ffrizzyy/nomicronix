@@ -215,6 +215,96 @@ def test_a_crash_between_risk_and_journal_replays_safely() -> None:
         harness.close()
 
 
+def test_a_crash_after_a_partial_risk_commit_replays_a_larger_final_fill_once() -> None:
+    harness, signal, intent = awaiting()
+    try:
+        partial = make_order(
+            client_order_id=intent.intent_id,
+            status=OrderStatus.OPEN,
+            filled_quantity="0.4",
+            average_price="100",
+            fee="0.04",
+            raw_status="PARTIALLY_FILLED",
+        )
+        final = make_order(
+            client_order_id=intent.intent_id,
+            status=OrderStatus.CLOSED,
+            filled_quantity="1",
+            average_price="102",
+            fee="0.1",
+            raw_status="FILLED",
+        )
+        reporter = FillReporter(harness.risk, harness.store)
+        original = harness.store.update_intent
+
+        def fail_update(*args: object, **kwargs: object) -> None:
+            raise RuntimeError("simulated crash after the risk commit")
+
+        harness.store.update_intent = fail_update  # type: ignore[method-assign]
+        with pytest.raises(RuntimeError, match="simulated crash"):
+            reporter.apply(intent, partial, now_ms=NOW_MS)
+        harness.store.update_intent = original  # type: ignore[method-assign]
+
+        approval = harness.risk_store.load_approval(signal.signal_id)
+        assert approval is not None
+        assert approval.filled_quantity == Decimal("0.4")
+        assert approval.filled_notional == Decimal("40")
+        assert approval.filled_quote_fee == Decimal("0.04")
+
+        result = reporter.apply(intent, final, now_ms=NOW_MS)
+
+        assert result.state is IntentState.FILLED
+        assert result.filled_quantity == Decimal("1")
+        stored = harness.store.get_intent(intent.intent_id)
+        assert stored is not None and stored.filled_quantity == Decimal("1")
+        approval = harness.risk_store.load_approval(signal.signal_id)
+        assert approval is not None
+        assert approval.filled_quantity == Decimal("1")
+        assert approval.consumed_at_ms is not None
+        assert approval.filled_notional == Decimal("102")
+        assert approval.filled_quote_fee == Decimal("0.1")
+        positions = harness.risk.positions()
+        assert len(positions) == 1
+        assert positions[0].quantity == Decimal("1")
+        assert positions[0].entry_price == Decimal("102")
+        assert positions[0].entry_fee == Decimal("0.1")
+        status = harness.risk.mark({"BTC/USDT": Decimal("102")}, now_ms=NOW_MS)
+        assert status.equity == Decimal("999.9")
+        filled_events = [
+            event
+            for event in harness.store.events_for(intent.intent_id)
+            if event.event_type is EventType.FILLED
+        ]
+        assert len(filled_events) == 1
+        payload = filled_events[0].payload
+        assert payload["filled_quantity"] == "1"
+        assert payload["increment_quantity"] == "1"
+        assert payload["recovered_from_risk"] is True
+        assert payload["risk_filled_baseline"] == "0.4"
+        assert payload["risk_increment_quantity"] == "0.6"
+        assert Decimal(str(payload["risk_increment_price"])) == (Decimal("62") / Decimal("0.6"))
+        assert payload["quote_fee_increment"] == "0.06"
+        assert payload["base_fee_increment"] == "0"
+        assert payload["fee_increment"] == "0.06"
+
+        replay = reporter.apply(stored, final, now_ms=NOW_MS)
+        assert replay.state is IntentState.FILLED
+        assert harness.risk.positions()[0].quantity == Decimal("1")
+        assert len(harness.risk.positions()) == 1
+        assert (
+            len(
+                [
+                    event
+                    for event in harness.store.events_for(intent.intent_id)
+                    if event.event_type is EventType.FILLED
+                ]
+            )
+            == 1
+        )
+    finally:
+        harness.close()
+
+
 def test_a_canceled_remainder_is_expired_and_never_opens_a_second_position() -> None:
     harness, signal, intent = awaiting()
     try:

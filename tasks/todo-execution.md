@@ -128,6 +128,8 @@ submit a spot market order, poll to terminal and journal each transition.
 - [x] The exact phrase is the only accepted confirmation
 - [x] A duplicate submit reuses the client order id
 - [x] Kill switch and unclean reconciliation refuse submission
+- [x] Reconciliation runs before the duplicate-position gate so a pending fill
+      updates the risk book first
 - [x] Exchange symbol filters are validated before send; probe failures refuse
 - [x] A timeout leaves `submitted` and never auto-resubmits
 
@@ -150,6 +152,9 @@ submit a spot market order, poll to terminal and journal each transition.
 - [x] Quote and base-asset fees are split and accounted; unsupported or mixed fee
       currencies fail closed before risk sees the fill
 - [x] A canceled remainder expires the approval, never opens a second position
+- [x] A crash after a partial risk commit replays a larger cumulative exchange
+      fill as only the remaining risk increment without double-counting; legacy
+      partial approvals without cumulative metadata fail closed
 
 **Verification:** `uv run pytest tests/execution/test_fills.py`
 
@@ -197,6 +202,10 @@ positions behind the exact phrase.
 - [x] A sell journaled before a crash is recovered by client order id, canceled
       if still open, applied idempotently to risk, or retried when the exchange
       never saw it; unresolved recovery blocks only that position
+- [x] A timed-out sell whose cancel fails or still reports open remains
+      unresolved for recovery instead of journaling a close; risk refusals
+      during cancel apply or a close are journaled while other positions still
+      flatten
 - [x] Every action is journaled before output
 
 **Verification:** `uv run pytest tests/execution/test_flatten.py`

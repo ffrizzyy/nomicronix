@@ -131,6 +131,7 @@ def test_a_duplicate_symbol_position_refuses_submission() -> None:
     harness, _, first = approved_harness()
     try:
         harness.service.submit(first.intent_id, PHRASE, live=True)
+        harness.adapter.balance_map = {"BTC": Decimal("1")}
         second = make_intent(signal_id="sig-2", state=IntentState.AWAITING_APPROVAL)
         harness.store.create_intent(second)
 
@@ -138,6 +139,41 @@ def test_a_duplicate_symbol_position_refuses_submission() -> None:
             harness.service.submit(second.intent_id, PHRASE, live=True)
         assert caught.value.code == "duplicate_position"
         assert len(harness.adapter.create_calls) == 1
+    finally:
+        harness.close()
+
+
+def test_reconciliation_applies_a_pending_fill_before_the_duplicate_position_gate() -> None:
+    harness, _, first = approved_harness()
+    try:
+        harness.store.update_intent(
+            first.intent_id,
+            state=IntentState.SUBMITTED,
+            exchange_order_id="ex-pending",
+        )
+        pending = make_order(
+            client_order_id=first.intent_id,
+            exchange_order_id="ex-pending",
+            status=OrderStatus.CLOSED,
+            quantity="1",
+            filled_quantity="1",
+            average_price="100",
+            raw_status="FILLED",
+        )
+        harness.adapter.orders[first.intent_id] = pending
+        harness.adapter.by_exchange_id["ex-pending"] = pending
+        harness.adapter.balance_map = {"BTC": Decimal("1")}
+        second = make_intent(signal_id="sig-2", state=IntentState.AWAITING_APPROVAL)
+        harness.store.create_intent(second)
+
+        with pytest.raises(RiskRejected) as caught:
+            harness.service.submit(second.intent_id, PHRASE, live=True)
+
+        assert caught.value.code == "duplicate_position"
+        assert harness.adapter.create_calls == []
+        positions = harness.risk.positions()
+        assert len(positions) == 1
+        assert positions[0].symbol == "BTC/USDT"
     finally:
         harness.close()
 

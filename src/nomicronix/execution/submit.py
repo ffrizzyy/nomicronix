@@ -220,6 +220,20 @@ class Submitter:
             self._reject(intent, now, "expired")
         if now - intent.created_at_ms > self._config.max_intent_age_ms:
             self._reject(intent, now, "stale_intent")
+        if self._reconciler is None:
+            raise ReconciliationError("submission requires a reconciliation")
+        report = self._reconciler(now)
+        if not report.clean:
+            self._journal(
+                intent,
+                EventType.REFUSED,
+                now,
+                {
+                    "reason": "reconciliation_unclean",
+                    "detail": list(report.detail),
+                },
+            )
+            raise ReconciliationError("reconciliation is not clean; resolve it before submitting")
         if self._risk.has_open_position(intent.symbol, now_ms=now):
             self._refuse(intent, now, "duplicate_position")
 
@@ -253,21 +267,6 @@ class Submitter:
         if not status.trading_allowed:
             reason = "kill_switch" if status.kill_switch is not None else "risk_blocked"
             self._refuse(intent, now, reason)
-
-        if self._reconciler is None:
-            raise ReconciliationError("submission requires a reconciliation")
-        report = self._reconciler(now)
-        if not report.clean:
-            self._journal(
-                intent,
-                EventType.REFUSED,
-                now,
-                {
-                    "reason": "reconciliation_unclean",
-                    "detail": list(report.detail),
-                },
-            )
-            raise ReconciliationError("reconciliation is not clean; resolve it before submitting")
 
         return self._send(intent, ticker, now)
 

@@ -60,7 +60,10 @@ CREATE TABLE IF NOT EXISTS approvals (
     target_price   TEXT NOT NULL,
     created_at_ms  INTEGER NOT NULL,
     consumed_at_ms INTEGER,
-    filled_quantity TEXT NOT NULL DEFAULT '0'
+    filled_quantity TEXT NOT NULL DEFAULT '0',
+    filled_notional TEXT,
+    filled_quote_fee TEXT,
+    filled_base_fee TEXT
 );
 
 CREATE TABLE IF NOT EXISTS decisions (
@@ -163,6 +166,21 @@ class RiskStateStore:
             self._conn.execute(
                 "ALTER TABLE approvals ADD COLUMN filled_quantity TEXT NOT NULL DEFAULT '0'"
             )
+        for column in ("filled_notional", "filled_quote_fee", "filled_base_fee"):
+            if column not in columns:
+                self._conn.execute(f"ALTER TABLE approvals ADD COLUMN {column} TEXT")
+        # Databases that only ever recorded an unfilled approval have complete
+        # zero metadata. A legacy partial fill cannot be reconstructed, so its
+        # metadata stays NULL and a later fill fails closed instead of guessing.
+        self._conn.execute(
+            """
+            UPDATE approvals
+               SET filled_notional = COALESCE(filled_notional, '0'),
+                   filled_quote_fee = COALESCE(filled_quote_fee, '0'),
+                   filled_base_fee = COALESCE(filled_base_fee, '0')
+             WHERE filled_quantity = '0'
+            """
+        )
 
     def close(self) -> None:
         self._conn.close()
@@ -307,8 +325,10 @@ class RiskStateStore:
                     """
                     INSERT INTO approvals
                         (signal_id, symbol, quantity, notional, stop_price,
-                         target_price, created_at_ms, consumed_at_ms)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, NULL)
+                         target_price, created_at_ms, consumed_at_ms,
+                         filled_quantity, filled_notional, filled_quote_fee,
+                         filled_base_fee)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, NULL, '0', '0', '0', '0')
                     """,
                     (
                         decision.signal_id,
@@ -337,6 +357,15 @@ class RiskStateStore:
             created_at_ms=int(row["created_at_ms"]),
             consumed_at_ms=None if row["consumed_at_ms"] is None else int(row["consumed_at_ms"]),
             filled_quantity=Decimal(str(row["filled_quantity"])),
+            filled_notional=(
+                None if row["filled_notional"] is None else Decimal(str(row["filled_notional"]))
+            ),
+            filled_quote_fee=(
+                None if row["filled_quote_fee"] is None else Decimal(str(row["filled_quote_fee"]))
+            ),
+            filled_base_fee=(
+                None if row["filled_base_fee"] is None else Decimal(str(row["filled_base_fee"]))
+            ),
         )
 
     def expire_approval(self, signal_id: str, now_ms: int) -> None:
@@ -372,17 +401,46 @@ class RiskStateStore:
             if fill.action is FillAction.OPEN:
                 if approval is None:
                     raise ApprovalError("an OPEN fill requires an approval")
+                if (
+                    approval.filled_notional is None
+                    or approval.filled_quote_fee is None
+                    or approval.filled_base_fee is None
+                ):
+                    raise ApprovalError(
+                        f"approval {signal_id} has incomplete legacy fill accounting"
+                    )
                 filled = approval.filled_quantity + fill.quantity
+                filled_notional = approval.filled_notional + fill.quantity * fill.price
+                filled_quote_fee = approval.filled_quote_fee + fill.fee
+                filled_base_fee = approval.filled_base_fee + fill.base_fee
                 consumed_at = now_ms if filled == approval.quantity else None
                 cursor = conn.execute(
                     """
                     UPDATE approvals
-                       SET filled_quantity = ?, consumed_at_ms = ?
+                       SET filled_quantity = ?,
+                           filled_notional = ?,
+                           filled_quote_fee = ?,
+                           filled_base_fee = ?,
+                           consumed_at_ms = ?
                      WHERE signal_id = ?
                        AND consumed_at_ms IS NULL
                        AND filled_quantity = ?
+                       AND filled_notional = ?
+                       AND filled_quote_fee = ?
+                       AND filled_base_fee = ?
                     """,
-                    (str(filled), consumed_at, signal_id, str(approval.filled_quantity)),
+                    (
+                        str(filled),
+                        str(filled_notional),
+                        str(filled_quote_fee),
+                        str(filled_base_fee),
+                        consumed_at,
+                        signal_id,
+                        str(approval.filled_quantity),
+                        str(approval.filled_notional),
+                        str(approval.filled_quote_fee),
+                        str(approval.filled_base_fee),
+                    ),
                 )
                 if cursor.rowcount != 1:
                     raise ApprovalError(

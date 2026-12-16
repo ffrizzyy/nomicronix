@@ -76,8 +76,13 @@ cannot be sized safely. An ambiguous sell-create error triggers a lookup by
 client order id, and a recovered order is journaled as `sell_recovered` rather
 than reported as a failure. When a sell times out, `flatten` cancels it before
 reporting so it cannot fill unseen later, and uses the cancel snapshot's latest
-filled quantity and average price for risk and the close report. Any error,
-timeout, skip or partial sell makes the flatten incomplete and exits `3`.
+filled quantity and average price for risk and the close report. A canceled sell
+whose cancel probe fails or still reports the order open is left unresolved as
+an `error` event instead of being journaled as a close; the risk position stays
+open and the next run recovers it. A fill refused by the risk book during a
+cancel apply or close is journaled as an error too, so the remaining orders and
+positions still close. Any error, timeout, skip or partial sell makes the
+flatten incomplete and exits `3`.
 
 Each sell attempt gets its own client order id (`flatten:{signal_id}:{attempt}`)
 and is journaled as a `flattened` `sell` event before the exchange call. Before
@@ -291,6 +296,9 @@ usable filter, submission is refused and the intent stays awaiting approval.
    digest of the signal id (at most 36 characters, the Binance limit). The
    quantity reaches ccxt as an exact decimal string (never through `float`), so
    no precision is lost between `Decimal` sizing and the order request.
+   Reconciliation runs before the duplicate-position gate, so a pending exchange
+   fill that closes an earlier order is applied to the risk book before the next
+   intent checks whether the symbol is already held.
 4. It polls until terminal or `order_timeout_ms`. A timeout leaves the intent
    `submitted`; `reconcile` then matches it by client id, checking open orders
    first and then querying the exchange by client order id, attaches the
@@ -328,8 +336,17 @@ unapplied and reconciliation reports it as mismatched.
 Fill keys are durable in the risk database (`fill_keys`), so a crash between the
 risk commit and the execution journal commit can be replayed safely: the second
 report finds the key and returns the already-committed state instead of opening
-the position twice. `flatten` uses the same mechanism for its close fills, keyed
-by the exchange order id so sequential partial flatten attempts stay distinct.
+the position twice. Because a later exchange snapshot can carry a larger
+cumulative fill than the crashed journal update, the approval also stores
+cumulative filled notional, quote fee and base fee. Replay derives the exact
+remaining increment from those totals and reports only that increment to risk;
+if risk already applied the full exchange quantity, the journal is caught up
+without a second risk call, and the event records `recovered_from_risk`,
+`risk_filled_baseline`, `risk_increment_quantity` and (when nonzero)
+`risk_increment_price`. A legacy database whose partial approval predates these
+columns fails closed instead of guessing the accounting. `flatten` uses the same
+mechanism for its close fills, keyed by the exchange order id so sequential
+partial flatten attempts stay distinct.
 
 ## Reconciliation
 

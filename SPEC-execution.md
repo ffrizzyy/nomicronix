@@ -252,8 +252,18 @@ intent fails closed before risk sees it.
 Each increment is reported with a deterministic fill key, and the risk database
 records it in `fill_keys`. Replaying the same exchange update after a crash
 between the risk commit and the execution journal commit returns the committed
-state instead of opening the position twice. The final piece consumes the
-approval exactly once, and a replayed full fill is a no-op.
+state instead of opening the position twice. The approval also tracks cumulative
+filled notional, quote fee and base fee, so a later snapshot with a larger
+cumulative fill derives only the remaining risk increment instead of
+double-counting or rejecting; if risk already recorded the full exchange
+quantity, only the journal is caught up. The final piece consumes the approval
+exactly once, and a replayed full fill is a no-op. Legacy partial approvals
+without that metadata fail closed. Submission reconciles before the
+duplicate-position gate, applying any pending exchange fill before deciding
+whether the symbol is already held. During a panic flatten, a timed-out sell
+whose cancel fails or still reports open stays unresolved for recovery and is
+never journaled as a close; a risk refusal during cancel apply or close is
+journaled per item while the remaining items still flatten.
 
 ## Exchange adapter
 

@@ -258,7 +258,9 @@ size is 1 unit (100 USDT notional), which is inside the 250 USDT position cap.
     day, realized P&L today, kill switch, last mark time.
   - `positions`: open positions keyed by symbol.
   - `approvals`: every approved `signal_id`, approved quantity/notional,
-    cumulative filled quantity, timestamp and consumption timestamp.
+    cumulative filled quantity/notional/quote fee/base fee, timestamp and
+    consumption timestamp. Legacy partial approvals without reconstructable
+    fill metadata fail closed on further fills.
   - `decisions`: append-only journal of every check, including rejected ones.
 - A UTC day rollover resets `day_start_equity` and `realized_pnl_today`. The
   kill switch does **not** reset on a day boundary.

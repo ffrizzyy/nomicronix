@@ -249,3 +249,6 @@ class Approval:
     created_at_ms: int
     consumed_at_ms: int | None
     filled_quantity: Decimal = Decimal(0)
+    filled_notional: Decimal | None = None
+    filled_quote_fee: Decimal | None = None
+    filled_base_fee: Decimal | None = None

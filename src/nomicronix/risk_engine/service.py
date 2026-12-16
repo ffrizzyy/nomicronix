@@ -165,6 +165,12 @@ class RiskService:
                 raise ApprovalError(f"approval {signal_id} was already consumed")
             if approval.symbol != fill.symbol:
                 raise ApprovalError("open fill symbol does not match the approval")
+            if (
+                approval.filled_notional is None
+                or approval.filled_quote_fee is None
+                or approval.filled_base_fee is None
+            ):
+                raise ApprovalError(f"approval {signal_id} has incomplete legacy fill accounting")
             remaining = approval.quantity - approval.filled_quantity
             if fill.quantity > remaining:
                 raise ApprovalError(

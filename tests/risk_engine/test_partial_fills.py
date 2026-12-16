@@ -45,6 +45,7 @@ def open_fill(
     price: str = "100",
     quantity: str = "1",
     fee: str = "0",
+    base_fee: str = "0",
     symbol: str = "BTC/USDT",
 ) -> Fill:
     return Fill(
@@ -54,6 +55,7 @@ def open_fill(
         Decimal(price),
         Decimal(fee),
         NOW_MS,
+        base_fee=Decimal(base_fee),
     )
 
 
@@ -111,6 +113,37 @@ def test_a_second_partial_accumulates_one_position_at_a_weighted_average(tmp_pat
         assert position.entry_price == Decimal("73") / Decimal("0.7")
         assert position.entry_fee == Decimal("0.3")
         assert state.cash == Decimal("926.7")
+    finally:
+        store.close()
+
+
+def test_the_approval_tracks_cumulative_notional_and_fee_components(tmp_path) -> None:
+    store, service = make_service(str(tmp_path / "risk.sqlite"))
+    try:
+        approve(service)
+        service.record_fill(
+            "sig-1",
+            open_fill(quantity="0.4", price="100", fee="0.1", base_fee="0.01"),
+            fill_key="k-1",
+        )
+        approval = store.load_approval("sig-1")
+        assert approval is not None
+        assert approval.filled_quantity == Decimal("0.4")
+        assert approval.filled_notional == Decimal("40")
+        assert approval.filled_quote_fee == Decimal("0.1")
+        assert approval.filled_base_fee == Decimal("0.01")
+
+        service.record_fill(
+            "sig-1",
+            open_fill(quantity="0.2", price="110", fee="0.05", base_fee="0.005"),
+            fill_key="k-2",
+        )
+        approval = store.load_approval("sig-1")
+        assert approval is not None
+        assert approval.filled_quantity == Decimal("0.6")
+        assert approval.filled_notional == Decimal("62")
+        assert approval.filled_quote_fee == Decimal("0.15")
+        assert approval.filled_base_fee == Decimal("0.015")
     finally:
         store.close()
 
@@ -366,6 +399,48 @@ def test_an_existing_database_gains_the_filled_quantity_column(tmp_path) -> None
         approval = store.load_approval("sig-old")
         assert approval is not None
         assert approval.filled_quantity == Decimal("0")
+        assert approval.filled_notional == Decimal("0")
+        assert approval.filled_quote_fee == Decimal("0")
+        assert approval.filled_base_fee == Decimal("0")
         assert approval.consumed_at_ms is None
+    finally:
+        store.close()
+
+
+def test_a_legacy_partial_approval_fails_closed_without_fill_metadata(tmp_path) -> None:
+    path = tmp_path / "legacy-partial.sqlite"
+    with _sqlite(path) as conn:
+        conn.execute(
+            """
+            CREATE TABLE approvals (
+                signal_id      TEXT PRIMARY KEY,
+                symbol         TEXT NOT NULL,
+                quantity       TEXT NOT NULL,
+                notional       TEXT NOT NULL,
+                stop_price     TEXT NOT NULL,
+                target_price   TEXT NOT NULL,
+                created_at_ms  INTEGER NOT NULL,
+                consumed_at_ms INTEGER,
+                filled_quantity TEXT NOT NULL DEFAULT '0'
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO approvals VALUES (?, ?, ?, ?, ?, ?, ?, NULL, '0.4')",
+            ("sig-legacy", "BTC/USDT", "1", "100", "95", "115", NOW_MS),
+        )
+
+    store, service = make_service(str(path))
+    try:
+        approval = store.load_approval("sig-legacy")
+        assert approval is not None
+        assert approval.filled_quantity == Decimal("0.4")
+        assert approval.filled_notional is None
+        assert approval.filled_quote_fee is None
+        assert approval.filled_base_fee is None
+
+        with pytest.raises(ApprovalError, match="legacy fill accounting"):
+            service.record_fill("sig-legacy", open_fill(quantity="0.6"))
+        assert service.positions() == ()
     finally:
         store.close()

@@ -141,8 +141,12 @@ books:
   and realizes the matching share of P&L. A close larger than the position is
   rejected.
 
-The `approvals` table gained `filled_quantity` in v1.1. Opening an existing v1
-database adds the column with a default of `0`; no data is rewritten.
+The `approvals` table tracks cumulative `filled_quantity`, `filled_notional`,
+`filled_quote_fee` and `filled_base_fee` so execution can rebuild the exact
+increment after a partial fill crash. Opening an existing v1 database adds the
+columns: unfilled approvals get zero metadata, while a legacy partial approval
+whose metadata cannot be reconstructed stays `NULL` and refuses further fills
+with `ApprovalError` instead of guessing.
 
 ## Rule order
 
