@@ -43,8 +43,10 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import math
 import os
 import shlex
+import sqlite3
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
@@ -383,15 +385,24 @@ def latest_prices(
     timeframe: str,
     *,
     now_ms: int,
+    until_ms: int | None = None,
 ) -> tuple[tuple[str, str], ...]:
-    """Latest closed candle close per symbol, skipping stale series."""
+    """Latest closed candle close per symbol, skipping stale series.
+
+    `until_ms` caps which candles may be used so a cycle never marks with a
+    candle that closed after its scan window.
+    """
     if not Path(market_db).exists():
         return ()
+    step_ms = Timeframe(timeframe).ms
+    cutoff_ms = (now_ms if until_ms is None else until_ms) // step_ms * step_ms
+    start_ms = max(0, cutoff_ms - 3 * step_ms)
     store = SqliteStore(market_db, exchange)
     try:
         prices: list[tuple[str, str]] = []
         for symbol in symbols:
-            candle = store.latest_candle(symbol, timeframe)
+            candles = store.get_candles(symbol, timeframe, start_ms, cutoff_ms)
+            candle = candles[-1] if candles else None
             if candle is not None and not is_stale(candle, now_ms):
                 prices.append((symbol, str(candle.close)))
         return tuple(prices)
@@ -530,6 +541,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise ValueError("--retry-max-attempts must be positive")
         if args.retry_backoff_ms < 0:
             raise ValueError("--retry-backoff-ms must not be negative")
+        if args.lookback_days < 0:
+            raise ValueError("--lookback-days must not be negative")
+        if not math.isfinite(args.timeout) or args.timeout <= 0:
+            raise ValueError("--timeout must be a positive finite number")
         now = datetime.now(UTC)
         now_ms = int(now.timestamp() * 1000)
         live_since, until_ms = live_window(now_ms, timeframe)
@@ -585,17 +600,26 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"skipped: another paper cycle is already running ({lock_path})")
             return 0
     try:
-        return run_cycle(
-            plan,
-            runner=_runner(dry_run=args.dry_run, timeout=args.timeout),
-            price_resolver=(
-                (lambda: ())
-                if args.dry_run
-                else lambda: latest_prices(
-                    plan.market_db, args.exchange, symbols, timeframe.value, now_ms=now_ms
-                )
-            ),
-        )
+        try:
+            return run_cycle(
+                plan,
+                runner=_runner(dry_run=args.dry_run, timeout=args.timeout),
+                price_resolver=(
+                    (lambda: ())
+                    if args.dry_run
+                    else lambda: latest_prices(
+                        plan.market_db,
+                        args.exchange,
+                        symbols,
+                        timeframe.value,
+                        now_ms=now_ms,
+                        until_ms=plan.until_ms,
+                    )
+                ),
+            )
+        except (OSError, ValueError, ArithmeticError, sqlite3.Error) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
     finally:
         if not args.dry_run:
             lock.release()

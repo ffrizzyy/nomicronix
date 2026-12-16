@@ -532,3 +532,123 @@ def test_latest_prices_skips_stale_series(tmp_path: Path) -> None:
     )
 
     assert prices == (("BTC/USDT", "105"),)
+
+
+def test_latest_prices_never_uses_a_candle_after_the_cycle_window(tmp_path: Path) -> None:
+    from decimal import Decimal
+
+    from nomicronix.market_data.models import Candle
+    from nomicronix.market_data.store import SqliteStore
+
+    hour = paper_cycle.Timeframe("1h").ms
+    cycle_until = 100 * hour
+    market_db = tmp_path / "market.sqlite"
+    store = SqliteStore(market_db, "binance", now_ms=lambda: 200 * hour)
+    try:
+        store.upsert_candles(
+            [
+                Candle(
+                    symbol="BTC/USDT",
+                    timeframe="1h",
+                    open_time_ms=cycle_until - hour,
+                    open=Decimal("100"),
+                    high=Decimal("110"),
+                    low=Decimal("90"),
+                    close=Decimal("105"),
+                    volume=Decimal("1"),
+                ),
+                Candle(
+                    symbol="BTC/USDT",
+                    timeframe="1h",
+                    open_time_ms=cycle_until,
+                    open=Decimal("105"),
+                    high=Decimal("130"),
+                    low=Decimal("100"),
+                    close=Decimal("120"),
+                    volume=Decimal("1"),
+                ),
+            ]
+        )
+    finally:
+        store.close()
+
+    prices = paper_cycle.latest_prices(
+        str(market_db),
+        "binance",
+        ("BTC/USDT",),
+        "1h",
+        now_ms=cycle_until + hour,
+        until_ms=cycle_until,
+    )
+
+    assert prices == (("BTC/USDT", "105"),)
+
+
+@pytest.mark.parametrize(
+    ("flag", "value", "message"),
+    [
+        ("--lookback-days", "-1", "lookback-days"),
+        ("--timeout", "0", "timeout"),
+        ("--timeout", "-1", "timeout"),
+        ("--timeout", "nan", "timeout"),
+        ("--timeout", "inf", "timeout"),
+    ],
+)
+def test_invalid_cycle_flags_are_rejected(
+    capsys: pytest.CaptureFixture[str], flag: str, value: str, message: str
+) -> None:
+    assert paper_cycle.main(["--dry-run", flag, value]) == 1
+    assert message in capsys.readouterr().err
+
+
+def test_main_bounds_resolved_prices_to_the_cycle_until(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured: dict[str, object] = {}
+
+    def fake_run_cycle(plan: object, *, runner: object, price_resolver: object) -> int:
+        captured["plan"] = plan
+        captured["prices"] = price_resolver()  # type: ignore[operator]
+        return 0
+
+    def fake_latest_prices(
+        market_db: str,
+        exchange: str,
+        symbols: object,
+        timeframe: str,
+        *,
+        now_ms: int,
+        until_ms: int | None = None,
+    ) -> tuple[tuple[str, str], ...]:
+        captured["until_ms"] = until_ms
+        captured["now_ms"] = now_ms
+        return ()
+
+    monkeypatch.setattr(paper_cycle, "run_cycle", fake_run_cycle)
+    monkeypatch.setattr(paper_cycle, "latest_prices", fake_latest_prices)
+
+    code = paper_cycle.main(
+        ["--symbols", "BTC/USDT", "--lock-file", str(tmp_path / "paper-cycle.lock")]
+    )
+
+    assert code == 0
+    plan = captured["plan"]
+    assert captured["until_ms"] == plan.until_ms
+    assert isinstance(captured["now_ms"], int)
+    assert captured["prices"] == ()
+
+
+def test_run_cycle_errors_return_one_without_a_traceback(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import sqlite3
+
+    def broken_run_cycle(*args: object, **kwargs: object) -> int:
+        raise sqlite3.OperationalError("market database is locked")
+
+    monkeypatch.setattr(paper_cycle, "run_cycle", broken_run_cycle)
+
+    assert paper_cycle.main(["--dry-run", "--symbols", "BTC/USDT"]) == 1
+    err = capsys.readouterr().err
+    assert "market database is locked" in err
+    assert "Traceback" not in err
