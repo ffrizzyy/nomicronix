@@ -143,6 +143,8 @@ def intent_id_for(signal_id: str) -> str:
 
 
 def _finite(name: str, value: Decimal) -> None:
+    if not isinstance(value, Decimal):
+        raise ValueError(f"{name} must be a Decimal")
     if not value.is_finite():
         raise ValueError(f"{name} must be finite, got {value}")
 
@@ -157,6 +159,16 @@ def _non_negative(name: str, value: Decimal) -> None:
     _finite(name, value)
     if value < 0:
         raise ValueError(f"{name} must not be negative, got {value}")
+
+
+def _string(name: str, value: object) -> None:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{name} must not be empty")
+
+
+def _integer(name: str, value: object) -> None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be an integer")
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,14 +192,15 @@ class OrderIntent:
     exchange_order_id: str | None = None
 
     def __post_init__(self) -> None:
-        if not self.signal_id.strip():
-            raise ValueError("signal_id must not be empty")
+        _string("signal_id", self.signal_id)
+        _string("intent_id", self.intent_id)
         if self.intent_id != intent_id_for(self.signal_id):
             raise ValueError("intent_id must be derived from signal_id")
-        if not self.symbol.strip():
-            raise ValueError("symbol must not be empty")
-        if self.side != "buy":
+        _string("symbol", self.symbol)
+        if not isinstance(self.side, str) or self.side != "buy":
             raise ValueError("execution supports buy intents only")
+        if not isinstance(self.state, IntentState):
+            raise ValueError("state must be an IntentState")
         _non_negative("quantity", self.quantity)
         if self.quantity == 0 and self.state is not IntentState.REJECTED:
             raise ValueError("a submittable intent needs a positive quantity")
@@ -197,6 +210,8 @@ class OrderIntent:
         if not self.stop_price < self.entry_price < self.target_price:
             raise ValueError("intent requires stop < entry < target")
         _non_negative("approved_notional", self.approved_notional)
+        _integer("created_at_ms", self.created_at_ms)
+        _integer("expires_at_ms", self.expires_at_ms)
         if self.created_at_ms <= 0:
             raise ValueError("created_at_ms must be positive")
         if self.expires_at_ms <= self.created_at_ms:
@@ -211,6 +226,8 @@ class OrderIntent:
                 raise ValueError("a filled intent needs a positive average fill price")
         elif self.average_fill_price is not None:
             raise ValueError("an unfilled intent must not carry an average fill price")
+        if self.exchange_order_id is not None:
+            _string("exchange_order_id", self.exchange_order_id)
 
     @property
     def terminal(self) -> bool:
@@ -232,13 +249,13 @@ class Ticker:
     at_ms: int
 
     def __post_init__(self) -> None:
-        if not self.symbol.strip():
-            raise ValueError("ticker symbol must not be empty")
+        _string("ticker symbol", self.symbol)
         _positive("bid", self.bid)
         _positive("ask", self.ask)
         _positive("last", self.last)
         if self.bid > self.ask:
             raise ValueError("ticker bid must not exceed ask")
+        _integer("at_ms", self.at_ms)
         if self.at_ms <= 0:
             raise ValueError("ticker timestamp must be positive")
 
@@ -257,28 +274,23 @@ class SymbolFilters:
     max_price: Decimal | None = None
 
     def __post_init__(self) -> None:
-        if not self.symbol.strip():
-            raise ValueError("filters symbol must not be empty")
+        _string("filters symbol", self.symbol)
         for name in ("quantity_step", "min_quantity", "min_notional"):
-            value = getattr(self, name)
-            if not value.is_finite():
-                raise ValueError(f"{name} must be finite")
+            _finite(name, getattr(self, name))
         _positive("quantity_step", self.quantity_step)
         if self.min_quantity < 0:
             raise ValueError("min_quantity must not be negative")
         if self.min_notional < 0:
             raise ValueError("min_notional must not be negative")
         if self.max_quantity is not None:
-            if not self.max_quantity.is_finite() or self.max_quantity <= 0:
-                raise ValueError("max_quantity must be finite and positive")
+            _positive("max_quantity", self.max_quantity)
             if self.max_quantity < self.min_quantity:
                 raise ValueError("max_quantity must not be below min_quantity")
         for name in ("price_step", "min_price", "max_price"):
             value = getattr(self, name)
             if value is None:
                 continue
-            if not value.is_finite() or value <= 0:
-                raise ValueError(f"{name} must be finite and positive")
+            _positive(name, value)
         if (
             self.min_price is not None
             and self.max_price is not None
@@ -330,12 +342,13 @@ class ExchangeOrder:
     fee_currency: str | None = None
 
     def __post_init__(self) -> None:
-        if not self.client_order_id.strip():
-            raise ValueError("client_order_id must not be empty")
-        if not self.exchange_order_id.strip():
-            raise ValueError("exchange_order_id must not be empty")
-        if not self.symbol.strip():
-            raise ValueError("symbol must not be empty")
+        _string("client_order_id", self.client_order_id)
+        _string("exchange_order_id", self.exchange_order_id)
+        _string("symbol", self.symbol)
+        if not isinstance(self.side, str) or self.side not in {"buy", "sell"}:
+            raise ValueError("side must be buy or sell")
+        if not isinstance(self.status, OrderStatus):
+            raise ValueError("status must be an OrderStatus")
         _positive("quantity", self.quantity)
         _finite("filled_quantity", self.filled_quantity)
         if not Decimal(0) <= self.filled_quantity <= self.quantity:
@@ -348,10 +361,13 @@ class ExchangeOrder:
         elif self.average_price is not None:
             raise ValueError("an unfilled order must not carry an average price")
         _non_negative("fee", self.fee)
-        if self.fee_currency is not None and not self.fee_currency.strip():
-            raise ValueError("fee_currency must not be empty")
+        if self.fee_currency is not None:
+            _string("fee_currency", self.fee_currency)
+        _integer("updated_at_ms", self.updated_at_ms)
         if self.updated_at_ms <= 0:
             raise ValueError("updated_at_ms must be positive")
+        if not isinstance(self.raw_status, str):
+            raise ValueError("raw_status must be a string")
 
     @property
     def terminal(self) -> bool:
@@ -368,10 +384,14 @@ class OrderEvent:
     payload: dict[str, object] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        if not self.intent_id.strip():
-            raise ValueError("intent_id must not be empty")
+        _string("intent_id", self.intent_id)
+        if not isinstance(self.event_type, EventType):
+            raise ValueError("event_type must be an EventType")
+        _integer("at_ms", self.at_ms)
         if self.at_ms <= 0:
             raise ValueError("at_ms must be positive")
+        if not isinstance(self.payload, dict):
+            raise ValueError("payload must be a mapping")
 
 
 @dataclass(frozen=True, slots=True)
@@ -406,6 +426,7 @@ class FillReport:
     complete: bool
 
     def __post_init__(self) -> None:
+        _string("intent_id", self.intent_id)
         _non_negative("filled_quantity", self.filled_quantity)
         _non_negative("fee", self.fee)
         if self.average_price is not None:
@@ -415,3 +436,5 @@ class FillReport:
                 raise ValueError("a filled report needs a positive average price")
         elif self.average_price is not None:
             raise ValueError("an unfilled report must not carry an average price")
+        if not isinstance(self.complete, bool):
+            raise ValueError("complete must be a boolean")

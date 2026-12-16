@@ -53,6 +53,29 @@ class ExecutionConfig:
     min_notional: Decimal = Decimal("10")
 
     def __post_init__(self) -> None:
+        for name in ("exchange", "market_type", "stage"):
+            if not isinstance(getattr(self, name), str):
+                raise ConfigError(f"{name} must be a string")
+        for name in ("dry_run", "allow_live", "require_readiness"):
+            if not isinstance(getattr(self, name), bool):
+                raise ConfigError(f"{name} must be a boolean")
+        for name in (
+            "max_slippage_bps",
+            "max_intent_age_ms",
+            "order_timeout_ms",
+            "poll_interval_ms",
+            "max_clock_skew_ms",
+        ):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ConfigError(f"{name} must be an integer")
+        for name in ("quantity_step", "min_quantity", "min_notional"):
+            value = getattr(self, name)
+            if not isinstance(value, Decimal):
+                raise ConfigError(f"{name} must be a Decimal")
+            if not value.is_finite():
+                raise ConfigError(f"{name} must be finite")
+
         if not self.exchange.strip():
             raise ConfigError("exchange must not be empty")
         if self.market_type != "spot":
@@ -68,9 +91,6 @@ class ExecutionConfig:
                 raise ConfigError(f"{name} must be positive")
         if self.max_clock_skew_ms < 0:
             raise ConfigError("max_clock_skew_ms must not be negative")
-        for name in ("quantity_step", "min_quantity", "min_notional"):
-            if not getattr(self, name).is_finite():
-                raise ConfigError(f"{name} must be finite")
         if self.quantity_step <= 0:
             raise ConfigError("quantity_step must be positive")
         if self.min_quantity < 0:

@@ -197,3 +197,50 @@ def test_exchange_error_codes_have_stable_exit_codes() -> None:
     assert ReconciliationError("x").exit_code == 3
     assert LiveDisabled("x").exit_code == 4
     assert ExchangeError("x", code="custom", exit_code=9).code == "custom"
+
+
+def test_ticker_rejects_non_decimal_and_non_integer_fields() -> None:
+    with pytest.raises(ValueError, match="Decimal"):
+        Ticker(symbol="BTC/USDT", bid="1", ask=Decimal("1"), last=Decimal("1"), at_ms=NOW_MS)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="integer"):
+        Ticker(
+            symbol="BTC/USDT",
+            bid=Decimal("1"),
+            ask=Decimal("1"),
+            last=Decimal("1"),
+            at_ms=True,  # type: ignore[arg-type]
+        )
+
+
+def test_exchange_order_rejects_wrong_types_and_unknown_side() -> None:
+    order = make_order(status=OrderStatus.OPEN)
+    with pytest.raises(ValueError, match="side"):
+        replace(order, side="short")
+    with pytest.raises(ValueError, match="OrderStatus"):
+        replace(order, status="open")
+    with pytest.raises(ValueError, match="integer"):
+        replace(order, updated_at_ms=True)
+    with pytest.raises(ValueError, match="raw_status"):
+        replace(order, raw_status=None)
+    with pytest.raises(ValueError, match="fee_currency"):
+        replace(order, fee_currency=" ")
+
+
+def test_order_event_and_fill_report_reject_wrong_types() -> None:
+    with pytest.raises(ValueError, match="EventType"):
+        OrderEvent("nx-sig-1", "filled", NOW_MS)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="mapping"):
+        OrderEvent("nx-sig-1", EventType.FILLED, NOW_MS, [])  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="intent_id"):
+        FillReport("", Decimal("0"), None, Decimal("0"), False)
+    with pytest.raises(ValueError, match="boolean"):
+        FillReport("nx-sig-1", Decimal("0"), None, Decimal("0"), "yes")  # type: ignore[arg-type]
+
+
+def test_intent_rejects_wrong_state_and_timestamp_types() -> None:
+    with pytest.raises(ValueError, match="IntentState"):
+        replace(make_intent(), state="shadow")
+    with pytest.raises(ValueError, match="integer"):
+        replace(make_intent(), created_at_ms=True)
+    with pytest.raises(ValueError, match="exchange_order_id"):
+        replace(make_intent(), exchange_order_id="")

@@ -117,3 +117,30 @@ def test_malformed_toml_is_rejected(tmp_path: Path) -> None:
 def test_direct_construction_rejects_non_finite_decimals(value: str) -> None:
     with pytest.raises(ConfigError, match="finite"):
         ExecutionConfig(quantity_step=Decimal(value))
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("exchange", 123),
+        ("market_type", None),
+        ("stage", ["approved"]),
+        ("dry_run", "yes"),
+        ("allow_live", 1),
+        ("require_readiness", None),
+        ("max_slippage_bps", True),
+        ("max_intent_age_ms", "300000"),
+        ("order_timeout_ms", 60.0),
+        ("poll_interval_ms", False),
+        ("max_clock_skew_ms", None),
+        ("quantity_step", "0.00001"),
+        ("min_quantity", 0.00001),
+        ("min_notional", None),
+    ],
+)
+def test_direct_construction_rejects_wrong_types(field: str, value: object) -> None:
+    defaults = {
+        name: getattr(ExecutionConfig(), name) for name in ExecutionConfig.__dataclass_fields__
+    }
+    with pytest.raises(ConfigError, match="must be"):
+        ExecutionConfig(**{**defaults, field: value})
