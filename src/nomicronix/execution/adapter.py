@@ -120,6 +120,25 @@ class CcxtAdapter:
             raise _map_error(exc, "fetch_ticker") from exc
         if not isinstance(raw, dict):
             raise ExchangeError(f"ticker for {symbol} is not a mapping", code="bad_ticker")
+        raw_symbol = raw.get("symbol")
+        if raw_symbol is None:
+            ticker_symbol = symbol
+        elif not isinstance(raw_symbol, str) or not raw_symbol.strip():
+            raise ExchangeError(f"ticker for {symbol} has an invalid symbol", code="bad_ticker")
+        elif raw_symbol != symbol:
+            raise ExchangeError(
+                f"ticker symbol {raw_symbol!r} does not match request {symbol!r}",
+                code="bad_ticker",
+            )
+        else:
+            ticker_symbol = raw_symbol
+        raw_timestamp = raw.get("timestamp")
+        if raw_timestamp is None or raw_timestamp == "":
+            at_ms = utc_now_ms()
+        elif isinstance(raw_timestamp, bool) or not isinstance(raw_timestamp, (int, float)):
+            raise ExchangeError(f"ticker for {symbol} has an invalid timestamp", code="bad_ticker")
+        else:
+            at_ms = int(raw_timestamp)
         bid = _optional_decimal(raw.get("bid"), field="ticker bid", code="bad_ticker")
         ask = _optional_decimal(raw.get("ask"), field="ticker ask", code="bad_ticker")
         last = _optional_decimal(raw.get("last"), field="ticker last", code="bad_ticker")
@@ -129,11 +148,11 @@ class CcxtAdapter:
             )
         try:
             return Ticker(
-                symbol=str(raw.get("symbol", symbol)),
+                symbol=ticker_symbol,
                 bid=bid,
                 ask=ask,
                 last=last,
-                at_ms=int(raw.get("timestamp") or utc_now_ms()),
+                at_ms=at_ms,
             )
         except (ArithmeticError, TypeError, ValueError) as exc:
             raise ExchangeError(
@@ -369,7 +388,15 @@ def _order_from_ccxt(
     if not client_order_id:
         raise ExchangeError("order has no client order id", code="bad_order")
 
-    timestamp = raw.get("timestamp") or raw.get("lastTradeTimestamp") or utc_now_ms()
+    timestamp_raw = raw.get("timestamp")
+    if timestamp_raw is None:
+        timestamp_raw = raw.get("lastTradeTimestamp")
+    if timestamp_raw is None:
+        updated_at_ms = utc_now_ms()
+    elif isinstance(timestamp_raw, bool) or not isinstance(timestamp_raw, (int, float)):
+        raise ExchangeError("order timestamp is invalid", code="bad_order")
+    else:
+        updated_at_ms = int(timestamp_raw)
 
     try:
         return ExchangeOrder(
@@ -382,7 +409,7 @@ def _order_from_ccxt(
             filled_quantity=filled,
             average_price=average,
             fee=fee,
-            updated_at_ms=int(timestamp),
+            updated_at_ms=updated_at_ms,
             raw_status=raw_status,
             fee_currency=fee_currency,
         )

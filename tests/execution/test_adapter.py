@@ -590,6 +590,31 @@ def test_ticker_uses_the_local_clock_when_timestamp_is_absent() -> None:
     assert adapter(client).fetch_ticker("BTC/USDT").at_ms > 0
 
 
+def test_ticker_uses_the_requested_symbol_when_exchange_omits_it() -> None:
+    client = FakeClient()
+
+    def ticker(symbol: str) -> dict[str, object]:
+        return {"bid": 1, "ask": 2, "last": 1.5, "timestamp": NOW_MS}
+
+    client.fetch_ticker = ticker  # type: ignore[method-assign]
+    assert adapter(client).fetch_ticker("BTC/USDT").symbol == "BTC/USDT"
+
+
+@pytest.mark.parametrize("symbol", ["ETH/USDT", "", 123, True])
+def test_a_ticker_with_a_mismatched_or_malformed_symbol_fails_closed(symbol: object) -> None:
+    client = FakeClient()
+    client.fetch_ticker = lambda requested: {  # type: ignore[method-assign]
+        "symbol": symbol,
+        "bid": 1,
+        "ask": 2,
+        "last": 1,
+        "timestamp": NOW_MS,
+    }
+    with pytest.raises(ExchangeError) as caught:
+        adapter(client).fetch_ticker("BTC/USDT")
+    assert caught.value.code == "bad_ticker"
+
+
 def test_permissions_return_an_empty_set_when_absent_or_malformed() -> None:
     client = FakeClient()
     client.fetch_permissions = None  # type: ignore[assignment]
@@ -1014,6 +1039,8 @@ def test_build_adapter_rejects_an_unknown_exchange(
         {"bid": 1, "ask": "NaN", "last": 1},
         {"bid": 1, "ask": 2, "last": "Infinity"},
         {"bid": 1, "ask": 2, "last": 1, "timestamp": "not-a-time"},
+        {"bid": 1, "ask": 2, "last": 1, "timestamp": "123"},
+        {"bid": 1, "ask": 2, "last": 1, "timestamp": True},
     ],
 )
 def test_malformed_or_non_finite_tickers_fail_closed(raw: dict[str, object]) -> None:
@@ -1042,6 +1069,8 @@ def test_a_non_mapping_ticker_fails_closed() -> None:
         {"fee": {"cost": "NaN", "currency": "USDT"}},
         {"fee": {"cost": -0.1, "currency": "USDT"}},
         {"timestamp": "not-a-time"},
+        {"timestamp": "123"},
+        {"timestamp": True},
     ],
 )
 def test_malformed_or_non_finite_order_numbers_fail_closed(
