@@ -10,7 +10,7 @@ until live trading is a decision, and that needs a separate cutover.
 
 ## What the bootstrap does
 
-- installs `git`, `curl` and `uv`
+- installs `git`, `curl`, `sudo` and `uv`
 - creates the `nomicronix` service user and clones the repo to
   `/opt/nomicronix/app`
 - runs `uv sync --frozen`
