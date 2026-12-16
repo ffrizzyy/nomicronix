@@ -83,35 +83,60 @@ def _json(payload: dict[str, object]) -> str:
     return json.dumps(payload, default=_json_default, sort_keys=True)
 
 
-def _decimal(value: object) -> Decimal:
-    return Decimal(str(value))
+def _text(raw: object, field: str) -> str:
+    if not isinstance(raw, str):
+        raise ValueError(f"{field} must be text")
+    return raw
+
+
+def _decimal(raw: object, field: str) -> Decimal:
+    if not isinstance(raw, str):
+        raise ValueError(f"{field} must be decimal text")
+    value = Decimal(raw)
+    if not value.is_finite():
+        raise ValueError(f"{field} must be finite")
+    return value
+
+
+def _integer(raw: object, field: str) -> int:
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise ValueError(f"{field} must be an integer")
+    return raw
 
 
 def _intent_from_row(row: sqlite3.Row) -> OrderIntent:
     try:
-        state = IntentState(str(row["state"]))
+        raw_state = _text(row["state"], "state")
+    except ValueError as exc:
+        raise StoreError(f"intent {row['intent_id']} is corrupt: {exc}") from exc
+    try:
+        state = IntentState(raw_state)
     except ValueError as exc:
         raise StoreError(f"intent {row['intent_id']} has an unknown state") from exc
     try:
+        average_fill_price = row["average_fill_price"]
+        exchange_order_id = row["exchange_order_id"]
         return OrderIntent(
-            intent_id=str(row["intent_id"]),
-            signal_id=str(row["signal_id"]),
-            symbol=str(row["symbol"]),
-            side=str(row["side"]),
-            quantity=_decimal(row["quantity"]),
-            entry_price=_decimal(row["entry_price"]),
-            stop_price=_decimal(row["stop_price"]),
-            target_price=_decimal(row["target_price"]),
-            approved_notional=_decimal(row["approved_notional"]),
-            created_at_ms=int(row["created_at_ms"]),
-            expires_at_ms=int(row["expires_at_ms"]),
+            intent_id=_text(row["intent_id"], "intent_id"),
+            signal_id=_text(row["signal_id"], "signal_id"),
+            symbol=_text(row["symbol"], "symbol"),
+            side=_text(row["side"], "side"),
+            quantity=_decimal(row["quantity"], "quantity"),
+            entry_price=_decimal(row["entry_price"], "entry_price"),
+            stop_price=_decimal(row["stop_price"], "stop_price"),
+            target_price=_decimal(row["target_price"], "target_price"),
+            approved_notional=_decimal(row["approved_notional"], "approved_notional"),
+            created_at_ms=_integer(row["created_at_ms"], "created_at_ms"),
+            expires_at_ms=_integer(row["expires_at_ms"], "expires_at_ms"),
             state=state,
-            filled_quantity=_decimal(row["filled_quantity"]),
+            filled_quantity=_decimal(row["filled_quantity"], "filled_quantity"),
             average_fill_price=(
-                None if row["average_fill_price"] is None else _decimal(row["average_fill_price"])
+                None
+                if average_fill_price is None
+                else _decimal(average_fill_price, "average_fill_price")
             ),
             exchange_order_id=(
-                None if row["exchange_order_id"] is None else str(row["exchange_order_id"])
+                None if exchange_order_id is None else _text(exchange_order_id, "exchange_order_id")
             ),
         )
     except (ArithmeticError, TypeError, ValueError) as exc:
@@ -120,28 +145,33 @@ def _intent_from_row(row: sqlite3.Row) -> OrderIntent:
 
 def _order_from_row(row: sqlite3.Row) -> ExchangeOrder:
     try:
-        status = OrderStatus(str(row["status"]))
+        raw_status = _text(row["status"], "status")
+    except ValueError as exc:
+        raise StoreError(f"order {row['client_order_id']} is corrupt: {exc}") from exc
+    try:
+        status = OrderStatus(raw_status)
     except ValueError as exc:
         raise StoreError(f"order {row['client_order_id']} has an unknown status") from exc
     try:
+        average_price = row["average_price"]
         return ExchangeOrder(
-            client_order_id=str(row["client_order_id"]),
-            exchange_order_id=str(row["exchange_order_id"]),
-            symbol=str(row["symbol"]),
-            side=str(row["side"]),
+            client_order_id=_text(row["client_order_id"], "client_order_id"),
+            exchange_order_id=_text(row["exchange_order_id"], "exchange_order_id"),
+            symbol=_text(row["symbol"], "symbol"),
+            side=_text(row["side"], "side"),
             status=status,
-            quantity=_decimal(row["quantity"]),
-            filled_quantity=_decimal(row["filled_quantity"]),
+            quantity=_decimal(row["quantity"], "quantity"),
+            filled_quantity=_decimal(row["filled_quantity"], "filled_quantity"),
             average_price=(
-                None if row["average_price"] is None else _decimal(row["average_price"])
+                None if average_price is None else _decimal(average_price, "average_price")
             ),
-            fee=_decimal(row["fee"]),
-            updated_at_ms=int(row["updated_at_ms"]),
-            raw_status=str(row["raw_status"]),
+            fee=_decimal(row["fee"], "fee"),
+            updated_at_ms=_integer(row["updated_at_ms"], "updated_at_ms"),
+            raw_status=_text(row["raw_status"], "raw_status"),
             fee_currency=(
-                str(row["fee_currency"])
-                if "fee_currency" in row.keys() and row["fee_currency"] is not None
-                else None
+                None
+                if "fee_currency" not in row.keys() or row["fee_currency"] is None
+                else _text(row["fee_currency"], "fee_currency")
             ),
         )
     except (ArithmeticError, TypeError, ValueError) as exc:
@@ -150,20 +180,25 @@ def _order_from_row(row: sqlite3.Row) -> ExchangeOrder:
 
 def _event_from_row(row: sqlite3.Row) -> OrderEvent:
     try:
-        event_type = EventType(str(row["event_type"]))
+        event_type_text = _text(row["event_type"], "event_type")
+        payload_text = _text(row["payload_json"], "payload_json")
+    except ValueError as exc:
+        raise StoreError(f"event {row['id']} is corrupt: {exc}") from exc
+    try:
+        event_type = EventType(event_type_text)
     except ValueError as exc:
         raise StoreError(f"event {row['id']} has an unknown type") from exc
     try:
-        payload = json.loads(str(row["payload_json"]))
+        payload = json.loads(payload_text)
     except json.JSONDecodeError as exc:
         raise StoreError(f"event {row['id']} has an invalid payload") from exc
     if not isinstance(payload, dict):
         raise StoreError(f"event {row['id']} payload must be an object")
     try:
         return OrderEvent(
-            intent_id=str(row["intent_id"]),
+            intent_id=_text(row["intent_id"], "intent_id"),
             event_type=event_type,
-            at_ms=int(row["at_ms"]),
+            at_ms=_integer(row["at_ms"], "at_ms"),
             payload={str(key): value for key, value in payload.items()},
         )
     except (ArithmeticError, TypeError, ValueError) as exc:

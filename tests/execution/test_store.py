@@ -356,3 +356,85 @@ def test_readonly_store_fails_closed_on_an_uninitialized_database(tmp_path) -> N
 
     with pytest.raises(StoreError, match="not initialized"):
         ExecutionStore(path, readonly=True)
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("symbol", b"BTC/USDT"),
+        ("side", b"buy"),
+        ("quantity", b"1"),
+        ("quantity", "NaN"),
+        ("entry_price", b"100"),
+        ("approved_notional", b"100"),
+        ("created_at_ms", b"1"),
+        ("expires_at_ms", b"1"),
+        ("state", b"SHADOW"),
+        ("filled_quantity", b"0"),
+        ("average_fill_price", b"100"),
+        ("exchange_order_id", b"ex-1"),
+    ],
+)
+def test_corrupt_intent_field_types_are_store_errors(tmp_path, column: str, value: object) -> None:
+    store = open_store(tmp_path)
+    try:
+        intent = make_intent()
+        store.create_intent(intent)
+        store._conn.execute(f"UPDATE intents SET {column} = ?", (value,))
+        with pytest.raises(StoreError, match="corrupt"):
+            store.list_intents()
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("exchange_order_id", b"ex-1"),
+        ("symbol", b"BTC/USDT"),
+        ("side", b"buy"),
+        ("status", b"OPEN"),
+        ("quantity", b"1"),
+        ("quantity", "NaN"),
+        ("filled_quantity", b"0"),
+        ("average_price", b"100"),
+        ("fee", b"0"),
+        ("fee", "Infinity"),
+        ("updated_at_ms", b"1"),
+        ("raw_status", b"open"),
+        ("fee_currency", b"BTC"),
+    ],
+)
+def test_corrupt_order_field_types_are_store_errors(tmp_path, column: str, value: object) -> None:
+    store = open_store(tmp_path)
+    try:
+        store.put_order(make_order())
+        store._conn.execute(f"UPDATE orders SET {column} = ?", (value,))
+        with pytest.raises(StoreError, match="corrupt"):
+            store.list_orders()
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("intent_id", b"nx-intent"),
+        ("event_type", b"SHADOWED"),
+        ("at_ms", b"1"),
+        ("payload_json", b"{}"),
+    ],
+)
+def test_corrupt_event_field_types_are_store_errors(tmp_path, column: str, value: object) -> None:
+    store = open_store(tmp_path)
+    try:
+        intent = make_intent()
+        store.create_intent(intent, event=created(intent.intent_id))
+        store._conn.execute(f"UPDATE events SET {column} = ?", (value,))
+        with pytest.raises(StoreError, match="corrupt"):
+            if column == "intent_id":
+                store.events_by_type(EventType.INTENT_CREATED)
+            else:
+                store.events_for(intent.intent_id)
+    finally:
+        store.close()
