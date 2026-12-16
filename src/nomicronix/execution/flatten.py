@@ -14,7 +14,7 @@ from decimal import Decimal
 
 from nomicronix.execution.adapter import ExchangeAdapter
 from nomicronix.execution.config import ExecutionConfig
-from nomicronix.execution.fills import FillReporter
+from nomicronix.execution.fills import FillReporter, split_fee
 from nomicronix.execution.models import (
     EventType,
     ExchangeError,
@@ -477,7 +477,11 @@ def flatten(
                     f"flatten order side {order.side!r} is not sell", code="wrong_order"
                 )
             filled = order.filled_quantity
-            if filled > position.quantity:
+            quote_fee, base_fee = split_fee(order)
+            if filled == 0 and (quote_fee > 0 or base_fee > 0):
+                raise ExchangeError("flatten sell reported a fee without a fill", code="bad_fill")
+            reduction = filled + base_fee
+            if reduction > position.quantity:
                 raise ExchangeError(
                     "flatten sell filled more than the open position", code="overfilled"
                 )
@@ -494,8 +498,9 @@ def flatten(
                         symbol=position.symbol,
                         quantity=filled,
                         price=order.average_price,
-                        fee=order.fee,
+                        fee=quote_fee,
                         filled_at_ms=now,
+                        base_fee=base_fee,
                     ),
                     now_ms=now,
                     fill_key=f"flatten:{order.exchange_order_id}:{filled}",
@@ -526,6 +531,9 @@ def flatten(
                             None if order.average_price is None else str(order.average_price)
                         ),
                         "fee": str(order.fee),
+                        "fee_currency": order.fee_currency,
+                        "quote_fee": str(quote_fee),
+                        "base_fee": str(base_fee),
                     },
                 )
             )

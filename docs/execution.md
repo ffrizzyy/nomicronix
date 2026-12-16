@@ -301,7 +301,14 @@ usable filter, submission is refused and the intent stays awaiting approval.
 Execution stores the cumulative `filled_quantity` and
 `average_fill_price` on the intent. The incremental price is derived from the
 change in cumulative notional, so several pieces do not distort the position's
-entry price. Fees are reported as the change in cumulative fee.
+entry price. Fees are reported as the change in cumulative fee, split by the
+exchange-reported fee currency. A quote-asset fee (or a fee with no reported
+currency) is charged in quote; a base-asset fee reduces the risk position's base
+quantity while the approval still consumes the gross filled quantity, and a sell
+base fee counts toward the position reduction. The adapter records the single
+fee currency and refuses an order whose fee entries mix currencies or name an
+asset that is neither the symbol's base nor quote asset; the order stays
+unapplied and reconciliation reports it as mismatched.
 
 Fill keys are durable in the risk database (`fill_keys`), so a crash between the
 risk commit and the execution journal commit can be replayed safely: the second
@@ -343,7 +350,8 @@ One SQLite database at `data/execution.sqlite` (WAL and a 30-second busy timeout
 
 - `intents`: intent id, signal id, symbol, side, quantity, entry/stop/target,
   approved notional, timestamps, state, cumulative filled quantity and average.
-- `orders`: the latest exchange snapshot per client order id.
+- `orders`: the latest exchange snapshot per client order id, including the fee
+  currency when the exchange reports one.
 - `events`: append-only journal (`intent_created`, `shadowed`, `approved`,
   `submitted`, `partially_filled`, `filled`, `canceled`, `rejected`, `failed`,
   `refused`, `reconciled`, `flattened`).

@@ -758,7 +758,40 @@ def test_fee_lists_are_summed() -> None:
         status="closed",
         fee=[{"cost": 0.1}, {"cost": 0.2}, {"currency": "USDT"}, "junk"],
     )
-    assert adapter(client).fetch_order("ex-1", "BTC/USDT").fee == Decimal("0.3")
+    order = adapter(client).fetch_order("ex-1", "BTC/USDT")
+    assert order.fee == Decimal("0.3")
+    assert order.fee_currency == "USDT"
+
+
+def test_a_base_asset_fee_currency_is_parsed() -> None:
+    client = FakeClient()
+    client.orders["ex-1"] = raw_order(
+        filled=1.0,
+        amount=1.0,
+        average=100.0,
+        status="closed",
+        fee={"cost": 0.01, "currency": "btc"},
+    )
+    order = adapter(client).fetch_order("ex-1", "BTC/USDT")
+    assert order.fee == Decimal("0.01")
+    assert order.fee_currency == "BTC"
+
+
+def test_mixed_fee_currencies_fail_closed() -> None:
+    client = FakeClient()
+    client.orders["ex-1"] = raw_order(
+        filled=1.0,
+        amount=1.0,
+        average=100.0,
+        status="closed",
+        fee=[
+            {"cost": 0.1, "currency": "USDT"},
+            {"cost": 0.01, "currency": "BTC"},
+        ],
+    )
+    with pytest.raises(ExchangeError) as caught:
+        adapter(client).fetch_order("ex-1", "BTC/USDT")
+    assert caught.value.code == "unsupported_fee_currency"
 
 
 def test_an_order_without_an_exchange_id_fails_closed() -> None:

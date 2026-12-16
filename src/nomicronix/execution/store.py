@@ -55,7 +55,8 @@ CREATE TABLE IF NOT EXISTS orders (
     average_price     TEXT,
     fee               TEXT NOT NULL,
     updated_at_ms     INTEGER NOT NULL,
-    raw_status        TEXT NOT NULL
+    raw_status        TEXT NOT NULL,
+    fee_currency      TEXT
 );
 
 CREATE TABLE IF NOT EXISTS events (
@@ -137,6 +138,11 @@ def _order_from_row(row: sqlite3.Row) -> ExchangeOrder:
             fee=_decimal(row["fee"]),
             updated_at_ms=int(row["updated_at_ms"]),
             raw_status=str(row["raw_status"]),
+            fee_currency=(
+                str(row["fee_currency"])
+                if "fee_currency" in row.keys() and row["fee_currency"] is not None
+                else None
+            ),
         )
     except (ValueError, ArithmeticError) as exc:
         raise StoreError(f"order {row['client_order_id']} is corrupt: {exc}") from exc
@@ -175,6 +181,12 @@ class ExecutionStore:
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._conn.executescript(_SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        columns = {str(row["name"]) for row in self._conn.execute("PRAGMA table_info(orders)")}
+        if "fee_currency" not in columns:
+            self._conn.execute("ALTER TABLE orders ADD COLUMN fee_currency TEXT")
 
     def close(self) -> None:
         self._conn.close()
@@ -300,8 +312,8 @@ class ExecutionStore:
                 INSERT INTO orders
                     (client_order_id, exchange_order_id, symbol, side, status,
                      quantity, filled_quantity, average_price, fee, updated_at_ms,
-                     raw_status)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     raw_status, fee_currency)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (client_order_id) DO UPDATE SET
                     exchange_order_id = excluded.exchange_order_id,
                     symbol = excluded.symbol,
@@ -312,7 +324,8 @@ class ExecutionStore:
                     average_price = excluded.average_price,
                     fee = excluded.fee,
                     updated_at_ms = excluded.updated_at_ms,
-                    raw_status = excluded.raw_status
+                    raw_status = excluded.raw_status,
+                    fee_currency = excluded.fee_currency
                 """,
                 (
                     order.client_order_id,
@@ -326,6 +339,7 @@ class ExecutionStore:
                     str(order.fee),
                     order.updated_at_ms,
                     order.raw_status,
+                    order.fee_currency,
                 ),
             )
 

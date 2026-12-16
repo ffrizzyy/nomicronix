@@ -314,6 +314,7 @@ class ExchangeOrder:
     fee: Decimal
     updated_at_ms: int
     raw_status: str
+    fee_currency: str | None = None
 
     def __post_init__(self) -> None:
         if not self.client_order_id.strip():
@@ -332,6 +333,8 @@ class ExchangeOrder:
             raise ValueError("an unfilled order must not carry an average price")
         if self.fee < 0:
             raise ValueError("fee must not be negative")
+        if self.fee_currency is not None and not self.fee_currency.strip():
+            raise ValueError("fee_currency must not be empty")
         if self.updated_at_ms <= 0:
             raise ValueError("updated_at_ms must be positive")
 

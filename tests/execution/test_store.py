@@ -178,13 +178,16 @@ def test_orders_round_trip_and_open_filter(tmp_path) -> None:
             status=OrderStatus.CLOSED,
             filled_quantity="1",
             average_price="101",
-            fee="0.1",
+            fee="0.01",
+            fee_currency="BTC",
             raw_status="closed",
         )
         store.put_order(opened)
         store.put_order(filled)
 
         assert store.get_order(opened.client_order_id) == opened
+        stored_filled = store.get_order(filled.client_order_id)
+        assert stored_filled is not None and stored_filled.fee_currency == "BTC"
         assert [order.client_order_id for order in store.open_orders()] == [opened.client_order_id]
         assert len(store.list_orders()) == 2
 

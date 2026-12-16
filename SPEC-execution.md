@@ -224,6 +224,14 @@ aggregates the pieces and reports each increment once:
   quantity; a partial fill leaves the remainder usable.
 - A canceled remainder is expired with `RiskService.expire_approval`, after which
   no later fill can use it.
+- Fees are split by the exchange-reported currency into quote (`fee`) and base
+  (`base_fee`) components. A missing currency means quote; mixed currencies or a
+  currency that is neither base nor quote fail closed with
+  `unsupported_fee_currency`. A base fee on an OPEN reduces the position quantity
+  (`quantity - base_fee`) while the approval consumes the gross quantity; on a
+  CLOSE the effective reduction is `quantity + base_fee`. Base fees are valued at
+  the fill price in cash and realized P&L. Fee currency changes between
+  snapshots are rejected as `bad_fill`.
 
 That change has landed in `risk-engine` v1.1 and is covered by
 `tests/risk_engine/test_partial_fills.py`. Execution aggregates exchange pieces
@@ -395,7 +403,8 @@ One SQLite database at `data/execution.sqlite` (WAL and a 30-second busy timeout
   stop, target, approved notional, timestamps, state, cumulative filled quantity,
   average fill price and exchange order id.
 - `orders`: intent id and exchange order id, status, filled quantity, average
-  price, fee and last update time.
+  price, fee, fee currency (when reported) and last update time. Existing
+  databases gain the nullable `fee_currency` column without data loss.
 - `events`: append-only journal with autoincrement id, intent id, event type,
   timestamp and payload JSON.
 
@@ -464,6 +473,8 @@ non-quote balance with no risk position is unknown.
 - Partial fills are aggregated per exchange increment; execution stores the
   cumulative quantity and average and uses a durable fill key so a replay never
   reports a piece twice. The risk and execution writes remain separate commits.
+  Fees are accounted in the exchange-reported quote or base asset; fees in a
+  third asset or mixing currencies fail closed rather than being misvalued.
 - Live symbol filters are validated before submission, not used to quantize: a
   non-conforming approved intent is rejected for a fresh signal. Exchanges that
   omit an IP-restriction flag still rely on the dashboard pin (`preflight`

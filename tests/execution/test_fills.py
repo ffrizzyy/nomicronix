@@ -5,7 +5,7 @@ from decimal import Decimal
 import pytest
 
 from nomicronix.execution.fills import FillReporter
-from nomicronix.execution.models import ExchangeError, IntentState, OrderStatus
+from nomicronix.execution.models import EventType, ExchangeError, IntentState, OrderStatus
 from nomicronix.risk_engine.models import Fill, FillAction
 from nomicronix.risk_engine.store import ApprovalError
 from tests.execution.fakes import NOW_MS, make_intent, make_order
@@ -72,6 +72,111 @@ def test_partial_pieces_are_aggregated_and_reported_once() -> None:
         assert positions[0].entry_fee == Decimal("0.1")
         events = [str(event.event_type) for event in harness.store.events_for(intent.intent_id)]
         assert events[-3:] == ["submitted", "partially_filled", "filled"]
+    finally:
+        harness.close()
+
+
+def test_a_base_asset_fee_reduces_the_risk_position_not_the_approval_quantity() -> None:
+    harness, signal, intent = awaiting()
+    try:
+        harness.adapter.queue(
+            intent.intent_id,
+            make_order(
+                client_order_id=intent.intent_id,
+                status=OrderStatus.CLOSED,
+                filled_quantity="1",
+                average_price="100",
+                fee="0.01",
+                fee_currency="BTC",
+                raw_status="FILLED",
+            ),
+        )
+        result = harness.service.submit(intent.intent_id, "PLACE ORDER", live=True)
+        assert result.intent.state is IntentState.FILLED
+        approval = harness.risk_store.load_approval(signal.signal_id)
+        assert approval is not None and approval.consumed_at_ms is not None
+        assert approval.filled_quantity == Decimal("1")
+        positions = harness.risk.positions()
+        assert len(positions) == 1
+        assert positions[0].quantity == Decimal("0.99")
+        assert positions[0].entry_fee == Decimal("1")
+        fills = harness.store.payload_of(intent.intent_id, EventType.FILLED)
+        assert fills[-1]["base_fee_increment"] == "0.01"
+        assert fills[-1]["quote_fee_increment"] == "0"
+    finally:
+        harness.close()
+
+
+def test_an_unsupported_fee_currency_is_refused_before_risk() -> None:
+    harness, signal, intent = awaiting()
+    try:
+        order = make_order(
+            client_order_id=intent.intent_id,
+            status=OrderStatus.CLOSED,
+            quantity="1",
+            filled_quantity="1",
+            average_price="100",
+            fee="0.1",
+            fee_currency="EUR",
+            raw_status="FILLED",
+        )
+        reporter = FillReporter(harness.risk, harness.store)
+        with pytest.raises(ExchangeError) as caught:
+            reporter.apply(intent, order, now_ms=NOW_MS)
+        assert caught.value.code == "unsupported_fee_currency"
+        assert harness.risk.positions() == ()
+    finally:
+        harness.close()
+
+
+def test_a_fee_currency_switch_between_snapshots_is_refused() -> None:
+    harness, signal, intent = awaiting()
+    try:
+        reporter = FillReporter(harness.risk, harness.store)
+        first = make_order(
+            client_order_id=intent.intent_id,
+            status=OrderStatus.OPEN,
+            filled_quantity="0.4",
+            average_price="100",
+            fee="0.04",
+            fee_currency="BTC",
+            raw_status="PARTIALLY_FILLED",
+        )
+        partial = reporter.apply(intent, first, now_ms=NOW_MS)
+        second = make_order(
+            client_order_id=intent.intent_id,
+            status=OrderStatus.CLOSED,
+            filled_quantity="1",
+            average_price="100",
+            fee="0.1",
+            fee_currency="USDT",
+            raw_status="FILLED",
+        )
+        with pytest.raises(ExchangeError) as caught:
+            reporter.apply(partial, second, now_ms=NOW_MS)
+        assert caught.value.code == "bad_fill"
+    finally:
+        harness.close()
+
+
+def test_a_base_fee_that_consumes_the_whole_increment_is_refused() -> None:
+    harness, signal, intent = awaiting()
+    try:
+        order = make_order(
+            client_order_id=intent.intent_id,
+            status=OrderStatus.CLOSED,
+            quantity="1",
+            filled_quantity="1",
+            average_price="100",
+            fee="1",
+            fee_currency="BTC",
+            raw_status="FILLED",
+        )
+        reporter = FillReporter(harness.risk, harness.store)
+        with pytest.raises(ExchangeError) as caught:
+            reporter.apply(intent, order, now_ms=NOW_MS)
+        assert caught.value.code == "bad_fill"
+        assert harness.risk.positions() == ()
     finally:
         harness.close()
 

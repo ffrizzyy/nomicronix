@@ -147,6 +147,8 @@ submit a spot market order, poll to terminal and journal each transition.
 - [x] A full fill reports the approved quantity once
 - [x] A partial fill reports only the filled quantity
 - [x] Fees are summed and reported exactly
+- [x] Quote and base-asset fees are split and accounted; unsupported or mixed fee
+      currencies fail closed before risk sees the fill
 - [x] A canceled remainder expires the approval, never opens a second position
 
 **Verification:** `uv run pytest tests/execution/test_fills.py`

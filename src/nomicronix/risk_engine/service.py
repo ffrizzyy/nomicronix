@@ -147,8 +147,8 @@ class RiskService:
             raise ApprovalError("fill quantity must be positive")
         if fill.price <= 0:
             raise ApprovalError("fill price must be positive")
-        if fill.fee < 0:
-            raise ApprovalError("fill fee must not be negative")
+        if fill.fee < 0 or fill.base_fee < 0:
+            raise ApprovalError("fill fees must not be negative")
         if fill_key is not None and self._store.has_fill_key(fill_key):
             # The same exchange increment was already committed. Returning the
             # current state makes a crash between the risk and execution writes

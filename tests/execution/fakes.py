@@ -67,6 +67,7 @@ def make_order(
     fee: str = "0",
     updated_at_ms: int = NOW_MS,
     raw_status: str = "open",
+    fee_currency: str | None = None,
 ) -> ExchangeOrder:
     return ExchangeOrder(
         client_order_id=client_order_id,
@@ -80,6 +81,7 @@ def make_order(
         fee=Decimal(fee),
         updated_at_ms=updated_at_ms,
         raw_status=raw_status,
+        fee_currency=fee_currency,
     )
 
 
@@ -238,6 +240,7 @@ class FakeAdapter:
             fee=str(current.fee),
             updated_at_ms=current.updated_at_ms + 1,
             raw_status="canceled",
+            fee_currency=current.fee_currency,
         )
         self.orders[canceled.client_order_id] = canceled
         self.by_exchange_id[order_id] = canceled

@@ -235,6 +235,7 @@ class Fill:
     price: Decimal
     fee: Decimal
     filled_at_ms: int
+    base_fee: Decimal = Decimal(0)
 
 
 @dataclass(frozen=True, slots=True)

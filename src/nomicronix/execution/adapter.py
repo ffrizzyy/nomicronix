@@ -317,13 +317,23 @@ def _order_from_ccxt(
         average = None
 
     fee = Decimal(0)
+    fee_currencies: set[str] = set()
     fee_raw = raw.get("fee")
-    if isinstance(fee_raw, dict) and fee_raw.get("cost") is not None:
-        fee = _decimal(fee_raw["cost"])
-    elif isinstance(fee_raw, list):
-        for item in fee_raw:
-            if isinstance(item, dict) and item.get("cost") is not None:
-                fee += _decimal(item["cost"])
+    fee_items = fee_raw if isinstance(fee_raw, list) else [fee_raw]
+    for item in fee_items:
+        if not isinstance(item, dict):
+            continue
+        if item.get("cost") is not None:
+            fee += _decimal(item["cost"])
+        currency = item.get("currency")
+        if isinstance(currency, str) and currency.strip():
+            fee_currencies.add(currency.strip().upper())
+    if len(fee_currencies) > 1:
+        raise ExchangeError(
+            f"order carries fees in multiple currencies: {sorted(fee_currencies)}",
+            code="unsupported_fee_currency",
+        )
+    fee_currency = next(iter(fee_currencies)) if fee_currencies else None
 
     exchange_order_id = str(raw.get("id") or "")
     if not exchange_order_id:
@@ -352,6 +362,7 @@ def _order_from_ccxt(
         fee=fee,
         updated_at_ms=int(timestamp),
         raw_status=raw_status,
+        fee_currency=fee_currency,
     )
 
 

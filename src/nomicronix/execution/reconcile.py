@@ -10,7 +10,7 @@ from __future__ import annotations
 from decimal import Decimal
 
 from nomicronix.execution.adapter import ExchangeAdapter
-from nomicronix.execution.fills import FillReporter
+from nomicronix.execution.fills import FillReporter, split_fee
 from nomicronix.execution.models import (
     EventType,
     ExchangeError,
@@ -26,7 +26,9 @@ from nomicronix.risk_engine.store import ApprovalError
 
 _QUOTE_ASSETS = frozenset({"USDT", "USDC", "FDUSD", "BUSD", "TUSD", "DAI"})
 _TOLERANCE = Decimal("0.00000001")
-_MISMATCH_CODES = frozenset({"wrong_order", "overfilled", "fill_regressed", "bad_fill"})
+_MISMATCH_CODES = frozenset(
+    {"wrong_order", "overfilled", "fill_regressed", "bad_fill", "unsupported_fee_currency"}
+)
 
 
 def _quoted_symbol(asset: str) -> str:
@@ -47,6 +49,10 @@ def _order_mismatch(intent: OrderIntent, order: ExchangeOrder) -> str | None:
             f"exchange order id {order.exchange_order_id} does not match "
             f"intent exchange order id {intent.exchange_order_id}"
         )
+    try:
+        split_fee(order)
+    except ExchangeError as exc:
+        return str(exc)
     return None
 
 

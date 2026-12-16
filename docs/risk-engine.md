@@ -127,6 +127,11 @@ books:
 
 - Each OPEN piece accumulates into the same position. Quantity adds up, the entry
   price becomes the quantity-weighted average and fees add up.
+- Fees may be charged in the quote asset (`fee`) or the base asset (`base_fee`).
+  A base-asset fee is valued at the fill price for cost accounting, and an OPEN
+  position receives `quantity - base_fee` while the approval still consumes the
+  gross order quantity. A CLOSE reduces the position by `quantity + base_fee`
+  and realizes P&L on that full reduction.
 - The approval is consumed only when the cumulative filled quantity equals the
   approved quantity. A partial piece leaves the remainder usable.
 - An overfill is rejected before any state changes.

@@ -7,15 +7,29 @@ from nomicronix.risk_engine.state import RESUME_PHRASE, PortfolioState, utc_day
 from tests.risk_engine.fakes import NOW_MS
 
 
-def open_fill(price: str = "100", quantity: str = "1", fee: str = "0") -> Fill:
+def open_fill(price: str = "100", quantity: str = "1", fee: str = "0", base_fee: str = "0") -> Fill:
     return Fill(
-        FillAction.OPEN, "BTC/USDT", Decimal(quantity), Decimal(price), Decimal(fee), NOW_MS
+        FillAction.OPEN,
+        "BTC/USDT",
+        Decimal(quantity),
+        Decimal(price),
+        Decimal(fee),
+        NOW_MS,
+        Decimal(base_fee),
     )
 
 
-def close_fill(price: str = "110", quantity: str = "1", fee: str = "0") -> Fill:
+def close_fill(
+    price: str = "110", quantity: str = "1", fee: str = "0", base_fee: str = "0"
+) -> Fill:
     return Fill(
-        FillAction.CLOSE, "BTC/USDT", Decimal(quantity), Decimal(price), Decimal(fee), NOW_MS
+        FillAction.CLOSE,
+        "BTC/USDT",
+        Decimal(quantity),
+        Decimal(price),
+        Decimal(fee),
+        NOW_MS,
+        Decimal(base_fee),
     )
 
 
@@ -60,6 +74,75 @@ def test_mark_rejects_a_backward_timestamp_without_changing_state() -> None:
     assert state.peak_equity == Decimal("1010")
     assert state.positions["BTC/USDT"].current_price == marked_price
     assert state.kill_switch is None
+
+
+def test_base_asset_open_and_close_fees_reduce_the_position_and_cash() -> None:
+    state = PortfolioState.new(Decimal("1000"), NOW_MS)
+    state.apply_open(
+        "sig-1",
+        open_fill(fee="0.1", base_fee="0.01"),
+        stop_price=Decimal("95"),
+        target_price=Decimal("115"),
+    )
+    position = state.positions["BTC/USDT"]
+    assert position.quantity == Decimal("0.99")
+    assert position.entry_price == Decimal("100")
+    assert position.entry_fee == Decimal("1.1")
+    assert state.cash == Decimal("899.9")
+
+    state.apply_close("sig-1", close_fill(quantity="0.98", fee="0.1", base_fee="0.01"))
+    assert state.positions == {}
+    assert state.cash == Decimal("1007.6")
+    assert state.realized_pnl_today == Decimal("7.6")
+
+
+def test_base_asset_fee_partial_open_accumulates_net_quantity_and_fees() -> None:
+    state = PortfolioState.new(Decimal("1000"), NOW_MS)
+    state.apply_open(
+        "sig-1",
+        open_fill(quantity="0.5", fee="0.05", base_fee="0.005"),
+        stop_price=Decimal("95"),
+        target_price=Decimal("115"),
+    )
+    state.apply_open(
+        "sig-1",
+        open_fill(price="120", quantity="0.5", fee="0.06", base_fee="0.005"),
+        stop_price=Decimal("95"),
+        target_price=Decimal("115"),
+    )
+    position = state.positions["BTC/USDT"]
+    assert position.quantity == Decimal("0.99")
+    assert position.entry_price == Decimal("110")
+    assert position.entry_fee == Decimal("1.21")
+
+
+def test_open_base_fee_at_or_above_quantity_is_rejected() -> None:
+    state = PortfolioState.new(Decimal("1000"), NOW_MS)
+    with pytest.raises(ValueError, match="base fee"):
+        state.apply_open(
+            "sig-1",
+            open_fill(base_fee="1"),
+            stop_price=Decimal("95"),
+            target_price=Decimal("115"),
+        )
+    with pytest.raises(ValueError, match="fees must not be negative"):
+        state.apply_open(
+            "sig-1",
+            open_fill(base_fee="-0.01"),
+            stop_price=Decimal("95"),
+            target_price=Decimal("115"),
+        )
+    assert state.positions == {}
+
+
+def test_close_base_fee_counts_toward_the_position_reduction() -> None:
+    state = PortfolioState.new(Decimal("1000"), NOW_MS)
+    state.apply_open("sig-1", open_fill(), stop_price=Decimal("95"), target_price=Decimal("115"))
+    with pytest.raises(ValueError, match="exceeds the open position"):
+        state.apply_close("sig-1", close_fill(quantity="1", base_fee="0.01"))
+    with pytest.raises(ValueError, match="fees must not be negative"):
+        state.apply_close("sig-1", close_fill(quantity="0.5", base_fee="-0.01"))
+    assert state.positions["BTC/USDT"].quantity == Decimal("1")
 
 
 def test_day_rollover_resets_loss_budget_but_not_kill_switch() -> None:

@@ -37,6 +37,10 @@ leverage, futures and short selling. This module never sees or needs API keys.
 - Partial fills per approval are supported since v1.1. An OPEN fill may cover any
   positive part of the approved quantity, and the approval is consumed only when
   the cumulative filled quantity reaches it. A CLOSE fill may also be partial.
+- A fill fee is either quote-asset (`fee`) or base-asset (`base_fee`, default
+  zero). Base fees reduce the received/delivered base quantity and are valued at
+  the fill price in cash and realized P&L; approvals still consume the gross
+  order quantity.
 - The owner runs one process that mutates risk state at a time. The module is
   not a distributed lock.
 - Prices are supplied by `market-data` consumers as `Decimal` values. This

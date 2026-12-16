@@ -125,8 +125,11 @@ class PortfolioState:
             raise ValueError("apply_open requires an OPEN fill")
         if fill.quantity <= 0 or fill.price <= 0:
             raise ValueError("open fill quantity and price must be positive")
-        if fill.fee < 0:
-            raise ValueError("fill fee must not be negative")
+        if fill.fee < 0 or fill.base_fee < 0:
+            raise ValueError("fill fees must not be negative")
+        net_quantity = fill.quantity - fill.base_fee
+        if net_quantity <= 0:
+            raise ValueError("open fill base fee must be less than its quantity")
         if stop_price <= 0 or target_price <= 0 or stop_price >= fill.price:
             raise ValueError("open fill requires a stop below the fill price")
 
@@ -134,33 +137,34 @@ class PortfolioState:
         if existing is not None and existing.signal_id != signal_id:
             raise ValueError(f"position already open for {fill.symbol}")
 
+        fee_quote = fill.fee + fill.base_fee * fill.price
         self.cash -= fill.quantity * fill.price + fill.fee
         if existing is None:
             self.positions[fill.symbol] = Position(
                 symbol=fill.symbol,
-                quantity=fill.quantity,
+                quantity=net_quantity,
                 entry_price=fill.price,
                 stop_price=stop_price,
                 target_price=target_price,
                 current_price=fill.price,
                 opened_at_ms=fill.filled_at_ms,
                 signal_id=signal_id,
-                entry_fee=fill.fee,
+                entry_fee=fee_quote,
             )
             return
 
-        total = existing.quantity + fill.quantity
+        total = existing.quantity + net_quantity
         self.positions[fill.symbol] = Position(
             symbol=fill.symbol,
             quantity=total,
-            entry_price=(existing.entry_price * existing.quantity + fill.price * fill.quantity)
+            entry_price=(existing.entry_price * existing.quantity + fill.price * net_quantity)
             / total,
             stop_price=stop_price,
             target_price=target_price,
             current_price=fill.price,
             opened_at_ms=existing.opened_at_ms,
             signal_id=signal_id,
-            entry_fee=existing.entry_fee + fill.fee,
+            entry_fee=existing.entry_fee + fee_quote,
         )
 
     def apply_close(self, signal_id: str, fill: Fill) -> None:
@@ -176,19 +180,20 @@ class PortfolioState:
             raise ValueError("close fill symbol does not match the position")
         if fill.quantity <= 0 or fill.price <= 0:
             raise ValueError("close fill quantity and price must be positive")
-        if fill.fee < 0:
-            raise ValueError("fill fee must not be negative")
-        if fill.quantity > position.quantity:
+        if fill.fee < 0 or fill.base_fee < 0:
+            raise ValueError("fill fees must not be negative")
+        reduction = fill.quantity + fill.base_fee
+        if reduction > position.quantity:
             raise ValueError("close quantity exceeds the open position")
 
-        if fill.quantity == position.quantity:
+        if reduction == position.quantity:
             allocated_entry_fee = position.entry_fee
             del self.positions[position.symbol]
         else:
-            allocated_entry_fee = position.entry_fee * fill.quantity / position.quantity
+            allocated_entry_fee = position.entry_fee * reduction / position.quantity
             self.positions[position.symbol] = Position(
                 symbol=position.symbol,
-                quantity=position.quantity - fill.quantity,
+                quantity=position.quantity - reduction,
                 entry_price=position.entry_price,
                 stop_price=position.stop_price,
                 target_price=position.target_price,
@@ -200,7 +205,10 @@ class PortfolioState:
 
         self.cash += fill.quantity * fill.price - fill.fee
         self.realized_pnl_today += (
-            (fill.price - position.entry_price) * fill.quantity - allocated_entry_fee - fill.fee
+            (fill.price - position.entry_price) * reduction
+            - allocated_entry_fee
+            - fill.fee
+            - fill.base_fee * fill.price
         )
 
     def engage_kill(self, reason: str, now_ms: int, engaged_by: str) -> None:

@@ -29,6 +29,48 @@ from nomicronix.risk_engine.service import RiskService
 _ZERO = Decimal(0)
 
 
+def _symbol_assets(symbol: str) -> tuple[str, str]:
+    if "/" not in symbol:
+        raise ExchangeError(
+            f"symbol {symbol!r} has no quote asset for fee accounting",
+            code="unsupported_fee_currency",
+        )
+    base, quote = symbol.split("/", 1)
+    base = base.strip().upper()
+    quote = quote.split(":", 1)[0].strip().upper()
+    if not base or not quote:
+        raise ExchangeError(
+            f"symbol {symbol!r} has no quote asset for fee accounting",
+            code="unsupported_fee_currency",
+        )
+    return base, quote
+
+
+def _fee_currency(order: ExchangeOrder) -> str:
+    _, quote = _symbol_assets(order.symbol)
+    return (order.fee_currency or quote).strip().upper()
+
+
+def split_fee(order: ExchangeOrder) -> tuple[Decimal, Decimal]:
+    """Split an exchange fee into (quote-asset fee, base-asset fee).
+
+    A missing fee currency keeps the historical behaviour and means the quote
+    asset. Any other asset is refused rather than silently valued as quote.
+    """
+    if order.fee == _ZERO:
+        return _ZERO, _ZERO
+    base, quote = _symbol_assets(order.symbol)
+    currency = _fee_currency(order)
+    if currency == quote:
+        return order.fee, _ZERO
+    if currency == base:
+        return _ZERO, order.fee
+    raise ExchangeError(
+        f"fee currency {currency} is neither {base} nor {quote} for {order.symbol}",
+        code="unsupported_fee_currency",
+    )
+
+
 def _event(
     intent: OrderIntent, event_type: EventType, now_ms: int, payload: dict[str, object]
 ) -> OrderEvent:
@@ -72,7 +114,6 @@ class FillReporter:
             )
 
         previous_order = self._store.get_order(intent.intent_id)
-        previous_fee = _ZERO if previous_order is None else previous_order.fee
         filled = order.filled_quantity
         if filled < intent.filled_quantity:
             raise ExchangeError(
@@ -83,7 +124,15 @@ class FillReporter:
             raise ExchangeError(
                 "exchange reported more than the approved quantity", code="overfilled"
             )
-        if order.fee < previous_fee:
+        quote_fee, base_fee = split_fee(order)
+        if previous_order is None:
+            previous_quote_fee = _ZERO
+            previous_base_fee = _ZERO
+        else:
+            if previous_order.fee > _ZERO and _fee_currency(previous_order) != _fee_currency(order):
+                raise ExchangeError("exchange fee currency changed", code="bad_fill")
+            previous_quote_fee, previous_base_fee = split_fee(previous_order)
+        if quote_fee < previous_quote_fee or base_fee < previous_base_fee:
             raise ExchangeError("exchange fee went backwards", code="bad_fill")
 
         current = intent
@@ -101,7 +150,14 @@ class FillReporter:
             incremental_price = incremental_notional / increment
             if incremental_price <= 0:
                 raise ExchangeError("exchange reported a non-positive fill price", code="bad_fill")
-            fee_increment = order.fee - previous_fee
+            quote_fee_increment = quote_fee - previous_quote_fee
+            base_fee_increment = base_fee - previous_base_fee
+            fee_increment = quote_fee_increment + base_fee_increment
+            if base_fee_increment >= increment:
+                raise ExchangeError(
+                    "exchange base-asset fee consumed the whole fill increment",
+                    code="bad_fill",
+                )
             self._risk.record_fill(
                 intent.signal_id,
                 Fill(
@@ -109,8 +165,9 @@ class FillReporter:
                     symbol=intent.symbol,
                     quantity=increment,
                     price=incremental_price,
-                    fee=fee_increment,
+                    fee=quote_fee_increment,
                     filled_at_ms=now_ms,
+                    base_fee=base_fee_increment,
                 ),
                 now_ms=now_ms,
                 fill_key=f"{intent.intent_id}:{filled}",
@@ -127,7 +184,11 @@ class FillReporter:
                     "increment_quantity": str(increment),
                     "increment_price": str(incremental_price),
                     "average_price": str(order.average_price),
+                    "fee": str(order.fee),
+                    "fee_currency": order.fee_currency,
                     "fee_increment": str(fee_increment),
+                    "quote_fee_increment": str(quote_fee_increment),
+                    "base_fee_increment": str(base_fee_increment),
                 },
             )
             self._store.update_intent(
