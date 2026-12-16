@@ -22,7 +22,11 @@ from nomicronix.risk_engine.config import load_limits
 from nomicronix.risk_engine.models import KillSwitch, RiskStatus
 from nomicronix.risk_engine.service import RiskService
 from nomicronix.risk_engine.store import RiskStateStore
-from nomicronix.signal_delivery.readiness import CriterionResult, ReadinessReport
+from nomicronix.signal_delivery.readiness import (
+    CriterionResult,
+    PromotionCriteria,
+    ReadinessReport,
+)
 from nomicronix.signal_delivery.store import DeliveryStore
 from tests.execution.fakes import NOW_MS, FakeAdapter, make_intent, make_order
 from tests.signal_delivery.fakes import make_candidate
@@ -752,6 +756,73 @@ def test_cli_preflight_missing_delivery_db_fails_closed_without_creating_it(
     assert "not checked" in readiness["detail"]
     assert "does not exist" in readiness["detail"]
     assert not delivery_path.exists()
+
+
+def test_cli_preflight_uses_delivery_config_promotion_criteria(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    config = tmp_path / "execution.toml"
+    config.write_text(LIVE_CONFIG, encoding="utf-8")
+    delivery_config = tmp_path / "delivery.toml"
+    delivery_config.write_text("[promotion]\nmin_closed_trades = 77\nmin_days = 45\n")
+    install_adapter(monkeypatch)
+    monkeypatch.setenv("NOMICRONIX_BINANCE_API_KEY", "test-key-1234")
+    monkeypatch.setenv("NOMICRONIX_BINANCE_API_SECRET", "test-secret")
+    seen: list[PromotionCriteria] = []
+
+    def fake_readiness(store, criteria, *, initial_cash):
+        seen.append(criteria)
+        return ready_report()
+
+    monkeypatch.setattr(cli, "evaluate_readiness", fake_readiness)
+    seed_risk_db(tmp_path / "risk.sqlite")
+    seed_delivery_db(tmp_path / "delivery.sqlite")
+    seed_execution_db(tmp_path / "execution.sqlite")
+
+    code = cli.main(
+        [
+            "preflight",
+            *storage(tmp_path),
+            "--config",
+            str(config),
+            "--delivery-config",
+            str(delivery_config),
+            "--json",
+        ]
+    )
+
+    assert code == 0
+    assert seen == [PromotionCriteria(min_closed_trades=77, min_days=45)]
+
+
+def test_cli_preflight_missing_delivery_config_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    config = tmp_path / "execution.toml"
+    config.write_text(LIVE_CONFIG, encoding="utf-8")
+    install_adapter(monkeypatch)
+    monkeypatch.setenv("NOMICRONIX_BINANCE_API_KEY", "test-key-1234")
+    monkeypatch.setenv("NOMICRONIX_BINANCE_API_SECRET", "test-secret")
+    seed_risk_db(tmp_path / "risk.sqlite")
+    seed_delivery_db(tmp_path / "delivery.sqlite")
+
+    code = cli.main(
+        [
+            "preflight",
+            *storage(tmp_path),
+            "--config",
+            str(config),
+            "--delivery-config",
+            str(tmp_path / "missing-delivery.toml"),
+            "--json",
+        ]
+    )
+
+    payload = json.loads(capsys.readouterr().out)
+    assert code == 2
+    readiness = next(check for check in payload["checks"] if check["name"] == "readiness")
+    assert readiness["status"] == FAIL
+    assert "not found" in readiness["detail"]
 
 
 def test_cli_preflight_blocks_on_an_unknown_exchange_order(

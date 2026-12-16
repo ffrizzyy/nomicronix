@@ -243,6 +243,42 @@ def test_submit_is_refused_when_the_paper_record_is_not_ready(
     assert not delivery_path.exists()
 
 
+def test_submit_is_refused_when_the_delivery_config_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    config, intent_id = shadow(tmp_path, monkeypatch)
+    config.write_text(
+        config.read_text(encoding="utf-8").replace(
+            "require_readiness = false", "require_readiness = true"
+        ),
+        encoding="utf-8",
+    )
+    capsys.readouterr()
+    delivery_path = tmp_path / "delivery.sqlite"
+
+    code = cli.main(
+        [
+            "submit",
+            "--intent",
+            intent_id,
+            "--confirm",
+            "PLACE ORDER",
+            "--live",
+            "--delivery-db",
+            str(delivery_path),
+            "--delivery-config",
+            str(tmp_path / "missing-delivery.toml"),
+            *storage(tmp_path),
+            "--config",
+            str(config),
+        ]
+    )
+
+    assert code == 2
+    assert "readiness gate failed" in capsys.readouterr().err
+    assert not delivery_path.exists()
+
+
 def test_missing_credentials_exit_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:

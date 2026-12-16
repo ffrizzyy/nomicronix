@@ -24,9 +24,11 @@ keeps `dry_run = true`, so a fresh checkout cannot place an order.
 `signal-delivery readiness` is the promotion gate. It exits `0` only after at
 least 30 closed paper trades over 28 days with positive expectancy after assumed
 costs. `execution submit` enforces the same criteria in-process by reading the
-delivery ledger read-only (`--delivery-db`, default `data/delivery.sqlite`)
-before it touches the exchange; a failing report refuses the order with exit
-`2`, and a missing, uninitialized or unreadable ledger fails closed without
+delivery ledger read-only (`--delivery-db`, default `data/delivery.sqlite`) and
+the `[promotion]` table from `--delivery-config` (default
+`config/delivery.toml`, falling back to the same defaults when absent) before it
+touches the exchange; a failing report refuses the order with exit `2`, and a
+missing, uninitialized or unreadable ledger or config fails closed without
 creating or migrating it. The gate is on by default (`require_readiness = true`)
 and is skipped only when the owner deliberately sets `require_readiness = false`.
 
@@ -121,10 +123,11 @@ submitted intents, open orders and balances with the risk book without applying
 snapshots, attaching ids or journaling: an unclean exchange state, a pending
 terminal update or an unreadable execution journal blocks READY, and a missing,
 uninitialized or unreadable execution database is never created or migrated. The
-readiness check also reads the delivery ledger read-only; a missing,
-uninitialized or unreadable ledger is a blocking check and is never created or
-migrated. A missing, uninitialized or unreadable risk database is likewise a
-blocking check and is never created by preflight. Exit `0` means every blocking
+readiness check also reads the delivery ledger read-only and loads the
+`[promotion]` criteria from `--delivery-config`; a missing explicit config, or a
+missing, uninitialized or unreadable ledger, is a blocking check and is never
+created or migrated. A missing, uninitialized or unreadable risk database is
+likewise a blocking check and is never created by preflight. Exit `0` means every blocking
 check passed, `2` means at least one did not, and `1` means the config or input
 is invalid.
 
@@ -226,6 +229,7 @@ uv run python -m nomicronix.execution flatten --confirm "FLATTEN NOW"
 | `--execution-db` | Order journal; default `data/execution.sqlite` |
 | `--risk-db` | Risk database; default `data/risk.sqlite` (shared with `signal-delivery` paper trades; point live execution at a dedicated file) |
 | `--delivery-db` | Signal-delivery ledger used by the readiness gate; default `data/delivery.sqlite` |
+| `--delivery-config` | Delivery config supplying the `[promotion]` thresholds; default `config/delivery.toml` |
 | `--risk-config` | Risk limits; default `config/risk.toml` |
 | `--config` | Execution config; default `config/execution.toml` |
 | `--cash` | Initial cash for a fresh risk database; default `1000` |

@@ -38,9 +38,9 @@ from nomicronix.risk_engine.models import RiskStatus
 from nomicronix.risk_engine.service import RiskService
 from nomicronix.risk_engine.store import RiskStateStore
 from nomicronix.risk_engine.store import StoreError as RiskStoreError
+from nomicronix.signal_delivery.config import load_promotion_criteria
 from nomicronix.signal_delivery.models import StoreError as DeliveryStoreError
 from nomicronix.signal_delivery.readiness import (
-    PromotionCriteria,
     ReadinessReport,
     evaluate_readiness,
     unavailable_readiness,
@@ -59,6 +59,11 @@ def _add_storage(parser: argparse.ArgumentParser) -> None:
         "--delivery-db",
         default="data/delivery.sqlite",
         help="signal-delivery database used by the readiness gate",
+    )
+    parser.add_argument(
+        "--delivery-config",
+        default=None,
+        help="TOML delivery config supplying the [promotion] gate thresholds",
     )
     parser.add_argument("--risk-config", default=None)
     parser.add_argument("--config", default=None, help="TOML execution config")
@@ -113,11 +118,12 @@ def _build_parser() -> argparse.ArgumentParser:
 def _load_readiness(args: argparse.Namespace) -> ReadinessReport:
     """Read the paper ledger without creating, migrating or writing it."""
 
+    criteria = load_promotion_criteria(args.delivery_config)
     delivery = DeliveryStore(args.delivery_db, readonly=True)
     try:
         return evaluate_readiness(
             delivery,
-            PromotionCriteria(),
+            criteria,
             initial_cash=Decimal(args.cash),
         )
     finally:
