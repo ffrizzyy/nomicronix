@@ -152,6 +152,28 @@ def test_backfill_command_rejects_an_unsupported_timeframe(tmp_path: Path) -> No
         )
 
 
+@pytest.mark.parametrize("command", ["backfill", "live", "verify"])
+@pytest.mark.parametrize("flag", ["--symbols", "--timeframes"])
+def test_series_commands_reject_empty_series_lists(tmp_path: Path, command: str, flag: str) -> None:
+    argv = [
+        command,
+        "--exchange",
+        "fake",
+        "--symbols",
+        "BTC/USDT",
+        "--timeframes",
+        "1h",
+        "--db",
+        str(tmp_path / "m.sqlite"),
+    ]
+    if command == "backfill":
+        argv.extend(["--since", "2025-01-01"])
+    argv[argv.index(flag) + 1] = " , , "
+    with pytest.raises(SystemExit) as caught:
+        main(argv, adapter=FakeExchangeAdapter([]), config=make_config())
+    assert caught.value.code == 2
+
+
 # --- verify command -------------------------------------------------------------------------
 
 

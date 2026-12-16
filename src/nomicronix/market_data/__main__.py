@@ -23,7 +23,10 @@ def parse_since(value: str) -> int:
 
 
 def _csv(value: str) -> list[str]:
-    return [item.strip() for item in value.split(",") if item.strip()]
+    items = [item.strip() for item in value.split(",") if item.strip()]
+    if not items:
+        raise argparse.ArgumentTypeError("must contain at least one value")
+    return items
 
 
 def _timeframes(value: str) -> list[str]:
