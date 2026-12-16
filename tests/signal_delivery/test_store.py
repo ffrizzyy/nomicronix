@@ -216,3 +216,51 @@ def test_readonly_store_does_not_initialize_an_empty_database(tmp_path: Path) ->
     with pytest.raises(StoreError, match="not initialized"):
         DeliveryStore(path, readonly=True)
     assert path.read_bytes() == b""
+
+
+def test_corrupt_delivery_row_raises_store_error() -> None:
+    store = DeliveryStore(":memory:")
+    try:
+        store._conn.execute(
+            "INSERT INTO deliveries (signal_id, status, payload_json, recorded_at_ms, error)"
+            " VALUES ('bad', 'mystery', '{}', 1, NULL)"
+        )
+        with pytest.raises(StoreError, match="corrupt"):
+            store.get_delivery("bad")
+        with pytest.raises(StoreError, match="corrupt"):
+            store.all_deliveries()
+    finally:
+        store.close()
+
+
+def test_corrupt_paper_trade_row_raises_store_error() -> None:
+    store = DeliveryStore(":memory:")
+    try:
+        store._conn.execute(
+            "INSERT INTO paper_trades (signal_id, symbol, quantity, entry_price, stop_price,"
+            " target_price, opened_at_ms) VALUES ('bad', 'BTC/USDT', 'NaN', '100', '95',"
+            " '115', 1)"
+        )
+        with pytest.raises(StoreError, match="corrupt"):
+            store.get_trade("bad")
+        with pytest.raises(StoreError, match="corrupt"):
+            store.open_trades()
+        with pytest.raises(StoreError, match="corrupt"):
+            store.all_trades()
+    finally:
+        store.close()
+
+
+def test_corrupt_pending_exit_row_raises_store_error() -> None:
+    store = DeliveryStore(":memory:")
+    try:
+        store._conn.execute(
+            "INSERT INTO pending_exits (signal_id, exit_price, exit_reason, closed_at_ms,"
+            " realized_pnl) VALUES ('bad', '115', 'mystery', 1, '15')"
+        )
+        with pytest.raises(StoreError, match="corrupt"):
+            store.get_pending_exit("bad")
+        with pytest.raises(StoreError, match="corrupt"):
+            store.list_pending_exits()
+    finally:
+        store.close()
