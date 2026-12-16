@@ -71,6 +71,15 @@ def split_fee(order: ExchangeOrder) -> tuple[Decimal, Decimal]:
     )
 
 
+def expire_unconsumed_approval(risk: RiskService, signal_id: str, now_ms: int) -> bool:
+    """Void an approval once its execution path is terminally rejected or failed."""
+    approval = risk.approval(signal_id)
+    if approval is None or approval.consumed_at_ms is not None:
+        return False
+    risk.expire_approval(signal_id, now_ms=now_ms)
+    return True
+
+
 def _event(
     intent: OrderIntent, event_type: EventType, now_ms: int, payload: dict[str, object]
 ) -> OrderEvent:

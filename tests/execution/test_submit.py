@@ -113,7 +113,7 @@ def test_a_duplicate_submit_never_creates_a_second_order() -> None:
 
 
 def test_kill_switch_refuses_submission() -> None:
-    harness, _, intent = approved_harness()
+    harness, signal, intent = approved_harness()
     try:
         harness.risk.engage_kill_switch("owner test", now_ms=NOW_MS)
         with pytest.raises(RiskRejected) as caught:
@@ -123,6 +123,8 @@ def test_kill_switch_refuses_submission() -> None:
         assert harness.adapter.create_calls == []
         stored = harness.store.get_intent(intent.intent_id)
         assert stored is not None and stored.state is IntentState.AWAITING_APPROVAL
+        approval = harness.risk_store.load_approval(signal.signal_id)
+        assert approval is not None and approval.consumed_at_ms is None
     finally:
         harness.close()
 
@@ -179,7 +181,7 @@ def test_reconciliation_applies_a_pending_fill_before_the_duplicate_position_gat
 
 
 def test_slippage_beyond_the_ceiling_rejects_the_intent() -> None:
-    harness, _, intent = approved_harness()
+    harness, signal, intent = approved_harness()
     try:
         harness.adapter.set_ticker("BTC/USDT", bid="100.9", ask="101", at_ms=NOW_MS)
         with pytest.raises(RiskRejected) as caught:
@@ -188,6 +190,8 @@ def test_slippage_beyond_the_ceiling_rejects_the_intent() -> None:
         assert harness.adapter.create_calls == []
         stored = harness.store.get_intent(intent.intent_id)
         assert stored is not None and stored.state is IntentState.REJECTED
+        approval = harness.risk_store.load_approval(signal.signal_id)
+        assert approval is not None and approval.consumed_at_ms is not None
     finally:
         harness.close()
 
@@ -227,7 +231,7 @@ def test_exchange_symbol_filters_reject_an_unsendable_intent(
     ticker: dict[str, str] | None,
     reason: str,
 ) -> None:
-    harness, _, intent = approved_harness()
+    harness, signal, intent = approved_harness()
     try:
         defaults: dict[str, Decimal] = {
             "quantity_step": Decimal("0.00001"),
@@ -248,6 +252,8 @@ def test_exchange_symbol_filters_reject_an_unsendable_intent(
         assert harness.adapter.create_calls == []
         stored = harness.store.get_intent(intent.intent_id)
         assert stored is not None and stored.state is IntentState.REJECTED
+        approval = harness.risk_store.load_approval(signal.signal_id)
+        assert approval is not None and approval.consumed_at_ms is not None
         rejected = [
             event
             for event in harness.store.events_for(intent.intent_id)
@@ -259,7 +265,7 @@ def test_exchange_symbol_filters_reject_an_unsendable_intent(
 
 
 def test_a_symbol_filter_probe_error_refuses_without_rejecting_the_intent() -> None:
-    harness, _, intent = approved_harness()
+    harness, signal, intent = approved_harness()
     try:
         harness.adapter.failures["fetch_symbol_filters"] = ExchangeError(
             "offline", code="network_error"
@@ -272,6 +278,8 @@ def test_a_symbol_filter_probe_error_refuses_without_rejecting_the_intent() -> N
         assert harness.adapter.create_calls == []
         stored = harness.store.get_intent(intent.intent_id)
         assert stored is not None and stored.state is IntentState.AWAITING_APPROVAL
+        approval = harness.risk_store.load_approval(signal.signal_id)
+        assert approval is not None and approval.consumed_at_ms is None
         refusal = [
             event
             for event in harness.store.events_for(intent.intent_id)
@@ -305,6 +313,8 @@ def test_an_expired_intent_is_rejected_before_any_exchange_call() -> None:
             harness.service.submit(intent.intent_id, PHRASE, live=True)
         assert caught.value.code == "expired"
         assert harness.adapter.create_calls == []
+        approval = harness.risk_store.load_approval(signal.signal_id)
+        assert approval is not None and approval.consumed_at_ms is not None
     finally:
         harness.close()
 
@@ -380,7 +390,7 @@ def test_an_open_order_leaves_the_intent_submitted_and_is_never_resubmitted() ->
 
 
 def test_an_exchange_rejection_fails_the_intent() -> None:
-    harness, _, intent = approved_harness()
+    harness, signal, intent = approved_harness()
     try:
         harness.adapter.failures["create_market_order"] = ExchangeError(
             "rejected", code="exchange_rejected"
@@ -392,12 +402,14 @@ def test_an_exchange_rejection_fails_the_intent() -> None:
         assert [str(event.event_type) for event in harness.store.events_for(intent.intent_id)][
             -1
         ] == "failed"
+        approval = harness.risk_store.load_approval(signal.signal_id)
+        assert approval is not None and approval.consumed_at_ms is not None
     finally:
         harness.close()
 
 
 def test_an_unknown_submit_outcome_stays_submitted_for_reconciliation() -> None:
-    harness, _, intent = approved_harness()
+    harness, signal, intent = approved_harness()
     try:
         harness.adapter.failures["create_market_order"] = ExchangeError(
             "socket closed", code="network_error"
@@ -407,6 +419,8 @@ def test_an_unknown_submit_outcome_stays_submitted_for_reconciliation() -> None:
         stored = harness.store.get_intent(intent.intent_id)
         assert stored is not None and stored.state is IntentState.SUBMITTED
         assert harness.adapter.create_calls == []
+        approval = harness.risk_store.load_approval(signal.signal_id)
+        assert approval is not None and approval.consumed_at_ms is None
     finally:
         harness.close()
 

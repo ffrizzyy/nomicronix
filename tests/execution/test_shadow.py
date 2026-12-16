@@ -2,11 +2,13 @@ from __future__ import annotations
 
 from decimal import Decimal
 
+import pytest
+
 from nomicronix.execution.config import ExecutionConfig
 from nomicronix.execution.models import EventType, IntentState, intent_id_for
 from tests.execution.fakes import NOW_MS
 from tests.execution.harness import build
-from tests.signal_delivery.fakes import make_candidate, write_signals
+from tests.signal_delivery.fakes import FakeSink, make_candidate, write_signals
 
 
 def test_an_approved_signal_becomes_a_shadow_intent() -> None:
@@ -107,6 +109,36 @@ def test_slippage_above_the_ceiling_is_rejected() -> None:
         assert "slippage" in payload["reasons"]  # type: ignore[operator]
         assert payload["ask"] == "100.6"
     finally:
+        harness.close()
+
+
+def test_a_guard_rejection_blocks_delivery_recovery() -> None:
+    from nomicronix.signal_delivery.models import InstrumentRules, StoreError
+    from nomicronix.signal_delivery.service import DeliveryService
+    from nomicronix.signal_delivery.store import DeliveryStore
+
+    harness = build(config=ExecutionConfig(max_slippage_bps=50))
+    delivery_store = DeliveryStore(":memory:")
+    try:
+        harness.adapter.set_ticker("BTC/USDT", bid="100.4", ask="100.6", at_ms=NOW_MS)
+        signal = make_candidate()
+        intent = harness.service.shadow(signal)
+
+        assert intent.state is IntentState.REJECTED
+        approval = harness.risk_store.load_approval(signal.signal_id)
+        assert approval is not None and approval.consumed_at_ms is not None
+
+        sink = FakeSink()
+        deliveries = DeliveryService(harness.risk, delivery_store, [sink], InstrumentRules())
+        with pytest.raises(StoreError, match="consumed without a full fill"):
+            deliveries.deliver(signal)
+
+        assert harness.risk.positions() == ()
+        assert delivery_store.get_trade(signal.signal_id) is None
+        assert delivery_store.get_delivery(signal.signal_id) is None
+        assert sink.sent == []
+    finally:
+        delivery_store.close()
         harness.close()
 
 

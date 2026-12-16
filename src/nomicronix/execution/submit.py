@@ -21,7 +21,7 @@ from typing import NoReturn
 
 from nomicronix.execution.adapter import ExchangeAdapter
 from nomicronix.execution.config import ExecutionConfig
-from nomicronix.execution.fills import FillReporter
+from nomicronix.execution.fills import FillReporter, expire_unconsumed_approval
 from nomicronix.execution.models import (
     EventType,
     ExchangeError,
@@ -90,6 +90,7 @@ class Submitter:
         raise RiskRejected(f"submission refused: {reason}", code=reason)
 
     def _reject(self, intent: OrderIntent, now_ms: int, reason: str) -> NoReturn:
+        expire_unconsumed_approval(self._risk, intent.signal_id, now_ms)
         self._store.update_intent(
             intent.intent_id,
             state=IntentState.REJECTED,
@@ -110,6 +111,7 @@ class Submitter:
         filters: SymbolFilters,
         reasons: tuple[str, ...],
     ) -> NoReturn:
+        expire_unconsumed_approval(self._risk, intent.signal_id, now_ms)
         self._store.update_intent(
             intent.intent_id,
             state=IntentState.REJECTED,
@@ -322,6 +324,7 @@ class Submitter:
                     f"submission outcome unknown ({exc.code}); run reconcile",
                     code=exc.code,
                 ) from exc
+            expire_unconsumed_approval(self._risk, intent.signal_id, now_ms)
             self._store.update_intent(
                 intent.intent_id,
                 state=IntentState.FAILED,

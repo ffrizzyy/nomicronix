@@ -8,7 +8,7 @@ from pathlib import Path
 
 from nomicronix.execution.adapter import ExchangeAdapter
 from nomicronix.execution.config import ExecutionConfig
-from nomicronix.execution.fills import FillReporter
+from nomicronix.execution.fills import FillReporter, expire_unconsumed_approval
 from nomicronix.execution.flatten import FlattenResult, flatten
 from nomicronix.execution.models import (
     EventType,
@@ -97,6 +97,7 @@ class ExecutionService:
         ticker: Ticker | None = None,
     ) -> OrderIntent:
         intent = build_rejected_intent(signal)
+        expire_unconsumed_approval(self._risk, signal.signal_id, now_ms)
         payload: dict[str, object] = {"reasons": list(reasons)}
         if ticker is not None:
             payload["ask"] = str(ticker.ask)
