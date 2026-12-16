@@ -78,6 +78,11 @@ def test_missing_delivery_table_is_rejected(tmp_path: Path) -> None:
         '[delivery]\nquantity_step = "-0.1"\n',
         '[delivery]\nmin_quantity = "-1"\n',
         '[delivery]\nmin_notional = "-1"\n',
+        "[delivery]\nquantity_step = 0.001\n",
+        "[delivery]\nmin_notional = 10\n",
+        "[delivery]\nmin_notional = true\n",
+        '[delivery]\nsinks = ["console"]\nunknown_key = 1\n',
+        '[delivery]\nsinks = ["console"]\n[other]\nx = 1\n',
     ],
 )
 def test_invalid_values_are_rejected(tmp_path: Path, body: str) -> None:
@@ -143,6 +148,10 @@ def test_absent_promotion_table_uses_defaults(tmp_path: Path) -> None:
         "[promotion]\nmin_closed_trades = 0\n",
         'promotion = "nope"\n',
         "[promotion\n",
+        "[promotion]\nassumed_round_trip_cost_pct = 0.002\n",
+        "[promotion]\nmax_paper_drawdown_pct = true\n",
+        "[promotion]\nunknown_key = 1\n",
+        "[promotion]\nmin_days = 7\n[other]\nx = 1\n",
     ],
 )
 def test_invalid_promotion_config_is_rejected(tmp_path: Path, body: str) -> None:

@@ -93,6 +93,10 @@ allowed_symbols = []
         '[risk]\nmin_notional_usdt = "inf"\n',
         '[risk]\nrisk_per_trade_pct = "abc"\n',
         '[risk]\nmax_signal_age_ms = "soon"\n',
+        "[risk]\nmin_reward_risk = 2.0\n",
+        "[risk]\nrisk_per_trade_pct = true\n",
+        "[risk]\nunknown_key = 1\n",
+        '[risk]\nrisk_per_trade_pct = "0.01"\n[other]\nx = 1\n',
     ],
 )
 def test_non_finite_or_malformed_decimals_are_reported(tmp_path, body: str) -> None:

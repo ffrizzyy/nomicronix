@@ -56,6 +56,8 @@ def test_missing_scan_table_is_rejected(tmp_path: Path) -> None:
     [
         '[scan]\nmin_confidence = "1.5"\n',
         '[scan]\nmin_confidence = "-0.1"\n',
+        "[scan]\nmin_confidence = 0.5\n",
+        "[scan]\nmin_confidence = true\n",
         "[scan]\nttl_ms = 0\n",
         "[scan]\nttl_ms = 1.5\n",
         "[scan]\nttl_ms = true\n",
@@ -64,6 +66,8 @@ def test_missing_scan_table_is_rejected(tmp_path: Path) -> None:
         "[scan]\nmax_signals = 0\n",
         "[scan]\nmax_signals = 1.5\n",
         '[scan]\nttl_ms = "soon"\n',
+        "[scan]\nunknown_key = 1\n",
+        '[scan]\nmin_confidence = "0.5"\n[other]\nx = 1\n',
     ],
 )
 def test_invalid_values_are_rejected(tmp_path: Path, body: str) -> None:

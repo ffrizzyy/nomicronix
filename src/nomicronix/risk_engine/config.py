@@ -10,6 +10,21 @@ from typing import Any
 from nomicronix.risk_engine.models import RiskLimits
 
 DEFAULT_CONFIG_PATH = Path("config/risk.toml")
+_RISK_KEYS = frozenset(
+    {
+        "risk_per_trade_pct",
+        "max_daily_loss_pct",
+        "max_drawdown_pct",
+        "max_concurrent_positions",
+        "max_position_notional_pct",
+        "max_total_exposure_pct",
+        "max_open_risk_pct",
+        "min_reward_risk",
+        "min_notional_usdt",
+        "max_signal_age_ms",
+        "allowed_symbols",
+    }
+)
 
 
 class ConfigError(ValueError):
@@ -17,8 +32,13 @@ class ConfigError(ValueError):
 
 
 def _decimal(section: dict[str, Any], key: str, default: Decimal) -> Decimal:
+    raw = section.get(key)
+    if raw is None:
+        return default
+    if not isinstance(raw, str):
+        raise ConfigError(f"{key} must be a decimal string")
     try:
-        value = Decimal(str(section.get(key, default)))
+        value = Decimal(raw)
     except ArithmeticError as exc:
         raise ConfigError(f"{key} must be a decimal number") from exc
     if not value.is_finite():
@@ -57,6 +77,12 @@ def load_limits(path: str | Path | None = None) -> RiskLimits:
     section = data.get("risk")
     if not isinstance(section, dict):
         raise ConfigError("config must contain a [risk] table")
+    unknown_tables = set(data) - {"risk"}
+    if unknown_tables:
+        raise ConfigError(f"unknown config tables: {sorted(unknown_tables)}")
+    unknown_keys = set(section) - _RISK_KEYS
+    if unknown_keys:
+        raise ConfigError(f"unknown risk keys: {sorted(unknown_keys)}")
 
     default = RiskLimits()
     try:

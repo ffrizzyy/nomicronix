@@ -109,8 +109,13 @@ def _int(section: dict[str, Any], key: str, default: int) -> int:
 
 
 def _decimal(section: dict[str, Any], key: str, default: Decimal) -> Decimal:
+    raw = section.get(key)
+    if raw is None:
+        return default
+    if not isinstance(raw, str):
+        raise ConfigError(f"{key} must be a decimal string")
     try:
-        value = Decimal(str(section.get(key, default)))
+        value = Decimal(raw)
     except ArithmeticError as exc:
         raise ConfigError(f"{key} must be a decimal number") from exc
     if not value.is_finite():

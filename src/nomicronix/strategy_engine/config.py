@@ -16,6 +16,7 @@ from nomicronix.strategy_engine.models import (
 )
 
 DEFAULT_CONFIG_PATH = Path("config/strategy.toml")
+_SCAN_KEYS = frozenset({"min_confidence", "ttl_ms", "min_history", "max_signals"})
 
 
 class ConfigError(ValueError):
@@ -52,8 +53,21 @@ class ScanDefaults:
 
 
 def _confidence(section: dict[str, Any], default: float) -> float:
-    raw = section.get("min_confidence", default)
-    return float(Decimal(str(raw)))
+    raw = section.get("min_confidence")
+    if raw is None:
+        return default
+    if not isinstance(raw, str):
+        raise ConfigError("min_confidence must be a decimal string")
+    try:
+        value = Decimal(raw)
+    except ArithmeticError as exc:
+        raise ConfigError("min_confidence must be a decimal number") from exc
+    if not value.is_finite():
+        raise ConfigError("min_confidence must be finite")
+    try:
+        return float(value)
+    except (ArithmeticError, OverflowError) as exc:
+        raise ConfigError("min_confidence must be a finite number") from exc
 
 
 def _int(section: dict[str, Any], key: str, default: int) -> int:
@@ -78,6 +92,12 @@ def load_scan_defaults(path: str | Path | None = None) -> ScanDefaults:
     section = data.get("scan")
     if not isinstance(section, dict):
         raise ConfigError("config must contain a [scan] table")
+    unknown_tables = set(data) - {"scan"}
+    if unknown_tables:
+        raise ConfigError(f"unknown config tables: {sorted(unknown_tables)}")
+    unknown_keys = set(section) - _SCAN_KEYS
+    if unknown_keys:
+        raise ConfigError(f"unknown scan keys: {sorted(unknown_keys)}")
 
     default = ScanDefaults()
     try:
