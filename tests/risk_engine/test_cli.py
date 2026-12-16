@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from nomicronix.risk_engine.__main__ import main
 from tests.risk_engine.fakes import NOW_MS
 
@@ -170,3 +172,53 @@ def test_non_finite_proposal_is_rejected_by_risk(tmp_path, capsys) -> None:
     code = main(["check", *base_args(tmp_path), "--proposal", proposal, "--price", "BTC/USDT=100"])
     assert code == 2
     assert "invalid_proposal" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("signal_id", 123),
+        ("strategy_id", None),
+        ("symbol", 123),
+        ("side", None),
+        ("confidence", "0.8"),
+        ("confidence", True),
+        ("created_at_ms", "1735689600000"),
+        ("created_at_ms", 1735689600000.5),
+        ("created_at_ms", True),
+        ("entry_price", False),
+        ("entry_price", ["100"]),
+    ],
+)
+def test_proposal_json_requires_strict_field_types(
+    tmp_path, capsys, field: str, value: object
+) -> None:
+    proposal = write_json(tmp_path / "proposal.json", proposal_data(**{field: value}))
+
+    code = main(["check", *base_args(tmp_path), "--proposal", proposal])
+
+    assert code == 1
+    assert "error:" in capsys.readouterr().err
+
+
+def test_proposal_instrument_symbol_must_be_a_string(tmp_path, capsys) -> None:
+    data = proposal_data()
+    instrument = dict(data["instrument"])  # type: ignore[arg-type]
+    instrument["symbol"] = 123
+    data["instrument"] = instrument
+    proposal = write_json(tmp_path / "proposal.json", data)
+
+    code = main(["check", *base_args(tmp_path), "--proposal", proposal])
+
+    assert code == 1
+    assert "error:" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("price", [True, [1], {"price": "100"}])
+def test_mark_rejects_non_decimal_json_prices(tmp_path, capsys, price: object) -> None:
+    prices = write_json(tmp_path / "prices.json", {"BTC/USDT": price})
+
+    code = main(["mark", *base_args(tmp_path), "--prices", prices])
+
+    assert code == 1
+    assert "error:" in capsys.readouterr().err

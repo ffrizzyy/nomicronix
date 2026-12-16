@@ -41,8 +41,38 @@ def _read_json(path: str) -> dict[str, Any]:
     return data
 
 
+def _text(data: dict[str, Any], key: str) -> str:
+    value = data[key]
+    if not isinstance(value, str):
+        raise ValueError(f"{key} must be a string")
+    return value
+
+
 def _decimal(data: dict[str, Any], key: str) -> Decimal:
-    return Decimal(str(data[key]))
+    value = data[key]
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        raise ValueError(f"{key} must be a decimal string or number")
+    return Decimal(str(value))
+
+
+def _number(data: dict[str, Any], key: str) -> float:
+    value = data[key]
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{key} must be a number")
+    return float(value)
+
+
+def _integer(data: dict[str, Any], key: str) -> int:
+    value = data[key]
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{key} must be an integer")
+    return value
+
+
+def _price_value(symbol: str, price: object) -> Decimal:
+    if isinstance(price, bool) or not isinstance(price, (str, int, float)):
+        raise ValueError(f"price for {symbol} must be a decimal string or number")
+    return Decimal(str(price))
 
 
 def _proposal_from(data: dict[str, Any]) -> tuple[TradeProposal, Instrument]:
@@ -50,21 +80,21 @@ def _proposal_from(data: dict[str, Any]) -> tuple[TradeProposal, Instrument]:
     if not isinstance(instrument_data, dict):
         raise ValueError("proposal.instrument must be an object")
     instrument = Instrument(
-        symbol=str(instrument_data["symbol"]),
+        symbol=_text(instrument_data, "symbol"),
         quantity_step=_decimal(instrument_data, "quantity_step"),
         min_quantity=_decimal(instrument_data, "min_quantity"),
         min_notional=_decimal(instrument_data, "min_notional"),
     )
     proposal = TradeProposal(
-        signal_id=str(data["signal_id"]),
-        strategy_id=str(data["strategy_id"]),
-        symbol=str(data["symbol"]),
-        side=Side(str(data["side"])),
+        signal_id=_text(data, "signal_id"),
+        strategy_id=_text(data, "strategy_id"),
+        symbol=_text(data, "symbol"),
+        side=Side(_text(data, "side")),
         entry_price=_decimal(data, "entry_price"),
         stop_price=_decimal(data, "stop_price"),
         target_price=_decimal(data, "target_price"),
-        confidence=float(data["confidence"]),
-        created_at_ms=int(data["created_at_ms"]),
+        confidence=_number(data, "confidence"),
+        created_at_ms=_integer(data, "created_at_ms"),
     )
     return proposal, instrument
 
@@ -173,7 +203,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         if args.handler == "mark":
             prices = {
-                str(symbol): Decimal(str(price))
+                str(symbol): _price_value(str(symbol), price)
                 for symbol, price in _read_json(args.prices).items()
             }
             _print(_status_payload(service.mark(prices, now)))
