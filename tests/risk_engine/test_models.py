@@ -56,6 +56,39 @@ def test_instrument_rejects_invalid_rules() -> None:
         Instrument("BTC/USDT", Decimal("nan"), Decimal("0"), Decimal("1"))
 
 
+@pytest.mark.parametrize(
+    ("args", "match"),
+    [
+        ((123, Decimal("1"), Decimal("0"), Decimal("1")), "string"),
+        (("BTC/USDT", "1", Decimal("0"), Decimal("1")), "Decimal"),
+        (("BTC/USDT", Decimal("1"), 0, Decimal("1")), "Decimal"),
+        (("BTC/USDT", Decimal("1"), Decimal("0"), "10"), "Decimal"),
+    ],
+)
+def test_instrument_rejects_wrong_types(args: tuple[object, ...], match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        Instrument(*args)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "match"),
+    [
+        ("risk_per_trade_pct", "0.01", "Decimal"),
+        ("min_reward_risk", 2, "Decimal"),
+        ("max_concurrent_positions", True, "integer"),
+        ("max_concurrent_positions", "2", "integer"),
+        ("max_signal_age_ms", False, "integer"),
+        ("max_signal_age_ms", 300_000.0, "integer"),
+        ("allowed_symbols", ["BTC/USDT"], "frozenset"),
+        ("allowed_symbols", frozenset({"BTC/USDT", 1}), "non-empty strings"),
+        ("allowed_symbols", frozenset({"BTC/USDT", " "}), "non-empty strings"),
+    ],
+)
+def test_risk_limits_reject_wrong_types(field: str, value: object, match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        RiskLimits(**{field: value})  # type: ignore[arg-type]
+
+
 def test_snapshot_drawdown_and_daily_loss() -> None:
     snapshot = make_snapshot(equity="900", peak="1000", day_start="950")
     assert snapshot.drawdown_pct == Decimal("0.1")

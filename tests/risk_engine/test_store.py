@@ -12,7 +12,7 @@ from nomicronix.risk_engine.models import (
     RiskLimits,
 )
 from nomicronix.risk_engine.service import RiskService
-from nomicronix.risk_engine.state import PortfolioState
+from nomicronix.risk_engine.state import RESUME_PHRASE, PortfolioState
 from nomicronix.risk_engine.store import ApprovalError, RiskStateStore, StoreError
 from tests.risk_engine.fakes import NOW_MS, make_instrument, make_proposal
 
@@ -490,3 +490,47 @@ def test_corrupt_stored_decisions_fail_closed(tmp_path, field: str, value: objec
             reopened_service.decision("sig-1")
     finally:
         reopened.close()
+
+
+@pytest.mark.parametrize("cash", ["1000", 1000, True])
+def test_risk_service_rejects_non_decimal_initial_cash(cash: object) -> None:
+    store = RiskStateStore(":memory:")
+    try:
+        with pytest.raises(ValueError, match="initial_cash"):
+            RiskService(store, RiskLimits(), initial_cash=cash)  # type: ignore[arg-type]
+    finally:
+        store.close()
+
+
+def test_risk_service_rejects_wrongly_typed_inputs(tmp_path) -> None:
+    store, service = make_service(str(tmp_path / "risk.sqlite"))
+    try:
+        with pytest.raises(ValueError, match="integer"):
+            service.status(now_ms=True)
+        with pytest.raises(ValueError, match="Decimal"):
+            service.mark({"BTC/USDT": "100"}, now_ms=NOW_MS)  # type: ignore[dict-item]
+        with pytest.raises(ValueError, match="positive"):
+            service.resume(RESUME_PHRASE, now_ms=0)
+
+        bad_fill = Fill(
+            FillAction.OPEN,
+            "BTC/USDT",
+            "1",  # type: ignore[arg-type]
+            Decimal("100"),
+            Decimal("0"),
+            NOW_MS,
+        )
+        with pytest.raises(ApprovalError, match="Decimal"):
+            service.record_fill("sig-1", bad_fill)
+        bad_time = Fill(
+            FillAction.OPEN,
+            "BTC/USDT",
+            Decimal("1"),
+            Decimal("100"),
+            Decimal("0"),
+            True,  # type: ignore[arg-type]
+        )
+        with pytest.raises(ApprovalError, match="integer"):
+            service.record_fill("sig-1", bad_time)
+    finally:
+        store.close()

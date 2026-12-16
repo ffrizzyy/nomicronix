@@ -51,10 +51,15 @@ class Instrument:
     min_notional: Decimal
 
     def __post_init__(self) -> None:
+        if not isinstance(self.symbol, str):
+            raise ValueError("instrument symbol must be a string")
         if not self.symbol.strip():
             raise ValueError("instrument symbol must not be empty")
         for name in ("quantity_step", "min_quantity", "min_notional"):
-            if not getattr(self, name).is_finite():
+            value = getattr(self, name)
+            if not isinstance(value, Decimal):
+                raise ValueError(f"{name} must be a Decimal")
+            if not value.is_finite():
                 raise ValueError(f"{name} must be finite")
         if self.quantity_step <= 0:
             raise ValueError("quantity_step must be positive")
@@ -174,8 +179,20 @@ class RiskLimits:
             "min_notional_usdt",
         ):
             value = getattr(self, name)
+            if not isinstance(value, Decimal):
+                raise ValueError(f"{name} must be a Decimal")
             if not value.is_finite():
                 raise ValueError(f"{name} must be finite")
+        for name in ("max_concurrent_positions", "max_signal_age_ms"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError(f"{name} must be an integer")
+        if not isinstance(self.allowed_symbols, frozenset):
+            raise ValueError("allowed_symbols must be a frozenset")
+        if any(
+            not isinstance(symbol, str) or not symbol.strip() for symbol in self.allowed_symbols
+        ):
+            raise ValueError("allowed_symbols must contain non-empty strings")
         for name in (
             "risk_per_trade_pct",
             "max_daily_loss_pct",

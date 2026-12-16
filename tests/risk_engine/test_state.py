@@ -270,3 +270,31 @@ def test_new_state_and_fills_reject_non_finite_decimals(value: str) -> None:
             stop_price=Decimal("95"),
             target_price=Decimal("115"),
         )
+
+
+def test_state_rejects_loosely_typed_cash_prices_and_fills() -> None:
+    with pytest.raises(ValueError, match="Decimal"):
+        PortfolioState.new("1000", NOW_MS)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="positive integer"):
+        PortfolioState.new(Decimal("1000"), True)
+
+    state = PortfolioState.new(Decimal("1000"), NOW_MS)
+    with pytest.raises(ValueError, match="Decimal"):
+        state.mark({"BTC/USDT": "100"}, NOW_MS + 1, RiskLimits())  # type: ignore[dict-item]
+    with pytest.raises(ValueError, match="string"):
+        state.mark({1: Decimal("100")}, NOW_MS + 1, RiskLimits())  # type: ignore[dict-item]
+
+    bad_fill = Fill(
+        FillAction.OPEN,
+        "BTC/USDT",
+        "1",  # type: ignore[arg-type]
+        Decimal("100"),
+        Decimal("0"),
+        NOW_MS,
+    )
+    with pytest.raises(ValueError, match="Decimal"):
+        state.apply_open("sig-1", bad_fill, stop_price=Decimal("95"), target_price=Decimal("115"))
+    with pytest.raises(ValueError, match="must not be empty"):
+        state.apply_open(" ", open_fill(), stop_price=Decimal("95"), target_price=Decimal("115"))
+    with pytest.raises(ValueError, match="reason"):
+        state.engage_kill(" ", NOW_MS, "owner")

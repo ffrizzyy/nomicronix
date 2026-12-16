@@ -53,17 +53,28 @@ class RiskService:
         initial_cash: Decimal = Decimal("1000"),
         clock: Callable[[], int] = utc_now_ms,
     ) -> None:
+        if not isinstance(initial_cash, Decimal):
+            raise ValueError("initial_cash must be a Decimal")
         if not initial_cash.is_finite():
             raise ValueError("initial_cash must be finite")
         if initial_cash <= 0:
             raise ValueError("initial_cash must be positive")
+        if not isinstance(limits, RiskLimits):
+            raise ValueError("limits must be a RiskLimits")
+        if not callable(clock):
+            raise ValueError("clock must be callable")
         self._store = store
         self._limits = limits
         self._initial_cash = initial_cash
         self._clock = clock
 
     def _now(self, now_ms: int | None) -> int:
-        return self._clock() if now_ms is None else now_ms
+        now = self._clock() if now_ms is None else now_ms
+        if isinstance(now, bool) or not isinstance(now, int):
+            raise ValueError("now_ms must be an integer")
+        if now <= 0:
+            raise ValueError("now_ms must be positive")
+        return now
 
     def _load(self, now_ms: int) -> PortfolioState:
         return self._store.load_state(now_ms, self._initial_cash)
@@ -148,8 +159,12 @@ class RiskService:
         if not prices:
             raise ValueError("at least one price is required")
         for symbol, price in prices.items():
+            if not isinstance(symbol, str):
+                raise ValueError("mark symbol must be a string")
             if not symbol.strip():
                 raise ValueError("mark symbol must not be empty")
+            if not isinstance(price, Decimal):
+                raise ValueError(f"price for {symbol} must be a Decimal")
             if not price.is_finite():
                 raise ValueError(f"price for {symbol} must be finite")
             if price <= 0:
@@ -166,6 +181,10 @@ class RiskService:
         instrument: Instrument,
         now_ms: int | None = None,
     ) -> RiskDecision:
+        if not isinstance(proposal, TradeProposal):
+            raise ValueError("proposal must be a TradeProposal")
+        if not isinstance(instrument, Instrument):
+            raise ValueError("instrument must be an Instrument")
         if self._store.load_approval(proposal.signal_id) is not None:
             raise ApprovalError(
                 f"signal {proposal.signal_id} already has an approval; use a new signal_id"
@@ -187,6 +206,18 @@ class RiskService:
         *,
         fill_key: str | None = None,
     ) -> PortfolioState:
+        if not isinstance(signal_id, str) or not signal_id.strip():
+            raise ApprovalError("signal_id must not be empty")
+        if not isinstance(fill, Fill):
+            raise ApprovalError("fill must be a Fill")
+        if not isinstance(fill.symbol, str) or not fill.symbol.strip():
+            raise ApprovalError("fill symbol must not be empty")
+        if not isinstance(fill.action, FillAction):
+            raise ApprovalError("fill action must be OPEN or CLOSE")
+        if isinstance(fill.filled_at_ms, bool) or not isinstance(fill.filled_at_ms, int):
+            raise ApprovalError("fill timestamp must be an integer")
+        if fill.filled_at_ms <= 0:
+            raise ApprovalError("fill timestamp must be positive")
         now = self._now(now_ms)
         for name, value in (
             ("quantity", fill.quantity),
@@ -194,6 +225,8 @@ class RiskService:
             ("fee", fill.fee),
             ("base_fee", fill.base_fee),
         ):
+            if not isinstance(value, Decimal):
+                raise ApprovalError(f"fill {name} must be a Decimal")
             if not value.is_finite():
                 raise ApprovalError(f"fill {name} must be finite")
         if fill.quantity <= 0:
@@ -261,6 +294,8 @@ class RiskService:
         self._store.save_state(state, now)
 
     def resume(self, confirmation: str, now_ms: int | None = None) -> None:
+        if not isinstance(confirmation, str):
+            raise ValueError("confirmation must be a string")
         now = self._now(now_ms)
         state = self._load(now)
         state.resume(confirmation)
