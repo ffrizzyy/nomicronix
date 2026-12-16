@@ -22,11 +22,16 @@ def _add(reasons: list[RejectReason], reason: RejectReason) -> None:
 
 
 def _valid_proposal(proposal: TradeProposal) -> bool:
-    if not proposal.signal_id.strip():
-        return False
+    for name in ("signal_id", "strategy_id", "symbol"):
+        value = getattr(proposal, name)
+        if not isinstance(value, str) or not value.strip():
+            return False
     if proposal.side is not Side.BUY:
         return False
-    for price in (proposal.entry_price, proposal.stop_price, proposal.target_price):
+    prices = (proposal.entry_price, proposal.stop_price, proposal.target_price)
+    if not all(isinstance(price, Decimal) for price in prices):
+        return False
+    for price in prices:
         if not price.is_finite():
             return False
     if proposal.entry_price <= 0 or proposal.stop_price <= 0:
@@ -35,7 +40,11 @@ def _valid_proposal(proposal: TradeProposal) -> bool:
         return False
     if not proposal.stop_price < proposal.entry_price < proposal.target_price:
         return False
+    if isinstance(proposal.confidence, bool) or not isinstance(proposal.confidence, (int, float)):
+        return False
     if not 0.0 <= proposal.confidence <= 1.0:
+        return False
+    if isinstance(proposal.created_at_ms, bool) or not isinstance(proposal.created_at_ms, int):
         return False
     return proposal.created_at_ms > 0
 
@@ -57,15 +66,16 @@ def evaluate(
     if snapshot.kill_switch is not None:
         _add(reasons, RejectReason.KILL_SWITCH)
 
-    signal_age_ms = now_ms - proposal.created_at_ms
-    if signal_age_ms < 0 or signal_age_ms > limits.max_signal_age_ms:
-        _add(reasons, RejectReason.STALE_SIGNAL)
+    if isinstance(proposal.created_at_ms, int) and not isinstance(proposal.created_at_ms, bool):
+        signal_age_ms = now_ms - proposal.created_at_ms
+        if signal_age_ms < 0 or signal_age_ms > limits.max_signal_age_ms:
+            _add(reasons, RejectReason.STALE_SIGNAL)
 
     state_age_ms = now_ms - snapshot.as_of_ms
     if state_age_ms < 0 or state_age_ms > limits.max_signal_age_ms:
         _add(reasons, RejectReason.STALE_STATE)
 
-    if proposal.symbol not in limits.allowed_symbols:
+    if not isinstance(proposal.symbol, str) or proposal.symbol not in limits.allowed_symbols:
         _add(reasons, RejectReason.SYMBOL_NOT_ALLOWED)
     if instrument.symbol != proposal.symbol:
         _add(reasons, RejectReason.INSTRUMENT_MISMATCH)

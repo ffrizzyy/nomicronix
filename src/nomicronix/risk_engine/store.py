@@ -106,28 +106,45 @@ def _json(value: object) -> str:
     return json.dumps(value, default=_json_default, sort_keys=True)
 
 
-def _kill_from_json(raw: str | None) -> KillSwitch | None:
+def _kill_from_json(raw: object) -> KillSwitch | None:
     if raw is None:
         return None
+    if not isinstance(raw, str):
+        raise StoreError("risk state kill switch is corrupt: expected text")
     try:
         data = json.loads(raw)
         if not isinstance(data, dict):
             raise ValueError("kill switch must be an object")
+        reason = data["reason"]
+        engaged_at_ms = data["engaged_at_ms"]
+        engaged_by = data["engaged_by"]
+        if not isinstance(reason, str) or not isinstance(engaged_by, str):
+            raise ValueError("kill switch text fields must be strings")
+        if isinstance(engaged_at_ms, bool) or not isinstance(engaged_at_ms, int):
+            raise ValueError("kill switch engaged_at_ms must be an integer")
         return KillSwitch(
-            reason=str(data["reason"]),
-            engaged_at_ms=int(data["engaged_at_ms"]),
-            engaged_by=str(data["engaged_by"]),
+            reason=reason,
+            engaged_at_ms=engaged_at_ms,
+            engaged_by=engaged_by,
         )
     except (ArithmeticError, KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
         raise StoreError(f"risk state kill switch is corrupt: {exc}") from exc
 
 
+def _text(raw: object, *, field: str) -> str:
+    if not isinstance(raw, str):
+        raise StoreError(f"{field} is corrupt: expected text")
+    return raw
+
+
 def _decimal(
     raw: object, *, field: str, positive: bool = False, non_negative: bool = False
 ) -> Decimal:
+    if not isinstance(raw, str):
+        raise StoreError(f"{field} is corrupt: expected decimal text")
     try:
-        value = Decimal(str(raw))
-    except (ArithmeticError, TypeError, ValueError) as exc:
+        value = Decimal(raw)
+    except ArithmeticError as exc:
         raise StoreError(f"{field} is corrupt: {exc}") from exc
     if not value.is_finite():
         raise StoreError(f"{field} must be finite")
@@ -139,15 +156,14 @@ def _decimal(
 
 
 def _integer(raw: object, *, field: str) -> int:
-    try:
-        return int(str(raw))
-    except (TypeError, ValueError) as exc:
-        raise StoreError(f"{field} is corrupt: {exc}") from exc
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise StoreError(f"{field} is corrupt: expected an integer")
+    return raw
 
 
 def _load_position(row: sqlite3.Row) -> Position:
-    symbol = str(row["symbol"])
-    signal_id = str(row["signal_id"])
+    symbol = _text(row["symbol"], field="position symbol")
+    signal_id = _text(row["signal_id"], field=f"position {symbol} signal_id")
     prefix = f"position {symbol} ({signal_id})"
     return Position(
         symbol=symbol,
@@ -281,12 +297,13 @@ class RiskStateStore:
             self.save_state(state, now_ms)
             return state
 
-        positions = {
-            str(r["symbol"]): _load_position(r)
-            for r in self._conn.execute("SELECT * FROM positions")
-        }
+        positions: dict[str, Position] = {}
+        for r in self._conn.execute("SELECT * FROM positions"):
+            position = _load_position(r)
+            positions[position.symbol] = position
+        day_utc_text = _text(row["day_utc"], field="risk state day_utc")
         try:
-            day_utc = date.fromisoformat(str(row["day_utc"]))
+            day_utc = date.fromisoformat(day_utc_text)
         except ValueError as exc:
             raise StoreError(f"risk state day_utc is corrupt: {exc}") from exc
         return PortfolioState(
@@ -419,9 +436,12 @@ class RiskStateStore:
         if row is None:
             return None
         prefix = f"approval {signal_id}"
+        stored_signal_id = _text(row["signal_id"], field=f"{prefix} signal_id")
+        if stored_signal_id != signal_id:
+            raise StoreError(f"{prefix} signal_id is corrupt")
         return Approval(
-            signal_id=str(row["signal_id"]),
-            symbol=str(row["symbol"]),
+            signal_id=stored_signal_id,
+            symbol=_text(row["symbol"], field=f"{prefix} symbol"),
             quantity=_decimal(row["quantity"], field=f"{prefix} quantity", positive=True),
             notional=_decimal(row["notional"], field=f"{prefix} notional", positive=True),
             stop_price=_decimal(row["stop_price"], field=f"{prefix} stop_price", positive=True),
@@ -560,7 +580,10 @@ class RiskStateStore:
             raise ApprovalError(
                 f"fill key {fill_key} has no stored payload fingerprint; refusing to replay"
             )
-        if str(row["signal_id"]) != signal_id or str(stored) != fingerprint:
+        stored_signal_id = row["signal_id"]
+        if not isinstance(stored_signal_id, str) or not isinstance(stored, str):
+            raise StoreError(f"fill key {fill_key} is corrupt")
+        if stored_signal_id != signal_id or stored != fingerprint:
             raise ApprovalError(f"fill key {fill_key} was already used for a different fill")
 
     def verify_fill_key(self, fill_key: str, signal_id: str, fill: Fill) -> bool:

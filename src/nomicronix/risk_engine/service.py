@@ -25,10 +25,23 @@ from nomicronix.risk_engine.store import ApprovalError, RiskStateStore, StoreErr
 
 
 def _decision_decimal(raw: Mapping[str, object], name: str) -> Decimal:
-    value = Decimal(str(raw[name]))
+    stored = raw[name]
+    if not isinstance(stored, str):
+        raise ValueError(f"{name} must be a decimal string")
+    try:
+        value = Decimal(stored)
+    except ArithmeticError as exc:
+        raise ValueError(f"{name} must be a decimal number") from exc
     if not value.is_finite():
         raise ValueError(f"{name} must be finite")
     return value
+
+
+def _decision_strings(raw: Mapping[str, object], name: str) -> tuple[str, ...]:
+    stored = raw.get(name, [])
+    if not isinstance(stored, list) or not all(isinstance(item, str) for item in stored):
+        raise ValueError(f"{name} must be a list of strings")
+    return tuple(stored)
 
 
 class RiskService:
@@ -108,9 +121,13 @@ class RiskService:
             approved = raw["approved"]
             if not isinstance(approved, bool):
                 raise ValueError("approved must be a boolean")
-            stored_signal_id = str(raw["signal_id"])
+            stored_signal_id = raw["signal_id"]
+            if not isinstance(stored_signal_id, str):
+                raise ValueError("signal_id must be a string")
             if stored_signal_id != signal_id:
                 raise ValueError("signal_id does not match the requested signal")
+            reasons = tuple(RejectReason(reason) for reason in _decision_strings(raw, "reasons"))
+            rule_trace = _decision_strings(raw, "rule_trace")
             return RiskDecision(
                 approved=approved,
                 signal_id=stored_signal_id,
@@ -118,8 +135,8 @@ class RiskService:
                 approved_notional=_decision_decimal(raw, "approved_notional"),
                 risk_amount=_decision_decimal(raw, "risk_amount"),
                 reward_risk=_decision_decimal(raw, "reward_risk"),
-                reasons=tuple(RejectReason(str(reason)) for reason in raw.get("reasons", ())),
-                rule_trace=tuple(str(step) for step in raw.get("rule_trace", ())),
+                reasons=reasons,
+                rule_trace=rule_trace,
             )
         except (KeyError, TypeError, ValueError, ArithmeticError, json.JSONDecodeError) as exc:
             raise StoreError(f"decision for signal {signal_id} is corrupt: {exc}") from exc

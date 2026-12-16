@@ -172,3 +172,27 @@ def test_a_non_finite_proposal_price_is_an_invalid_proposal(value: str) -> None:
     assert not decision.approved
     assert RejectReason.INVALID_PROPOSAL in decision.reasons
     assert decision.approved_quantity == Decimal("0")
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"confidence": True},
+        {"confidence": "0.5"},
+        {"created_at_ms": True},
+        {"created_at_ms": "soon"},
+        {"signal_id": 123},
+        {"signal_id": "  "},
+        {"strategy_id": None},
+        {"strategy_id": "  "},
+        {"symbol": 123},
+        {"symbol": "  "},
+    ],
+)
+def test_loosely_typed_proposal_fields_are_an_invalid_proposal(
+    overrides: dict[str, object],
+) -> None:
+    decision = evaluate_default(proposal=make_proposal(**overrides))
+    assert not decision.approved
+    assert RejectReason.INVALID_PROPOSAL in decision.reasons
+    assert decision.approved_quantity == Decimal("0")

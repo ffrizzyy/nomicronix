@@ -314,17 +314,38 @@ def _execute(path, sql: str, params: tuple[object, ...] = ()) -> None:
         ("cash", "NaN"),
         ("cash", "oops"),
         ("cash", "-1"),
+        ("cash", b"1000"),
         ("peak_equity", "Infinity"),
         ("peak_equity", "0"),
+        ("peak_equity", b"1000.0"),
         ("day_start_equity", "-5"),
         ("realized_pnl_today", "NaN"),
         ("day_utc", "not-a-date"),
+        ("day_utc", b"20250101"),
         ("kill_switch_json", "{bad json"),
         ("kill_switch_json", "[]"),
+        ("kill_switch_json", b"{}"),
+        (
+            "kill_switch_json",
+            '{"reason": 1, "engaged_at_ms": 1, "engaged_by": "test"}',
+        ),
+        (
+            "kill_switch_json",
+            '{"reason": "stop", "engaged_at_ms": "1", "engaged_by": "test"}',
+        ),
+        (
+            "kill_switch_json",
+            '{"reason": "stop", "engaged_at_ms": true, "engaged_by": "test"}',
+        ),
+        (
+            "kill_switch_json",
+            '{"reason": "stop", "engaged_at_ms": 1, "engaged_by": 3}',
+        ),
         ("last_mark_ms", "oops"),
+        ("last_mark_ms", b"123"),
     ],
 )
-def test_corrupt_risk_state_rows_fail_closed(tmp_path, column: str, value: str) -> None:
+def test_corrupt_risk_state_rows_fail_closed(tmp_path, column: str, value: object) -> None:
     path = tmp_path / "risk.sqlite"
     store, service = make_service(str(path))
     try:
@@ -346,14 +367,16 @@ def test_corrupt_risk_state_rows_fail_closed(tmp_path, column: str, value: str) 
     [
         ("quantity", "NaN"),
         ("quantity", "0"),
+        ("quantity", b"1"),
         ("entry_price", "oops"),
         ("stop_price", "-1"),
         ("current_price", "Infinity"),
         ("entry_fee", "-0.1"),
         ("opened_at_ms", "oops"),
+        ("opened_at_ms", b"123"),
     ],
 )
-def test_corrupt_position_rows_fail_closed(tmp_path, column: str, value: str) -> None:
+def test_corrupt_position_rows_fail_closed(tmp_path, column: str, value: object) -> None:
     path = tmp_path / "risk.sqlite"
     store, service = make_service(str(path))
     try:
@@ -376,10 +399,13 @@ def test_corrupt_position_rows_fail_closed(tmp_path, column: str, value: str) ->
     [
         ("quantity", "NaN"),
         ("quantity", "0"),
+        ("quantity", b"1"),
+        ("symbol", b"BTC/USDT"),
         ("notional", "oops"),
         ("stop_price", "Infinity"),
         ("target_price", "-1"),
         ("created_at_ms", "oops"),
+        ("created_at_ms", b"123"),
         ("consumed_at_ms", "oops"),
         ("filled_quantity", "-1"),
         ("filled_quantity", "NaN"),
@@ -388,7 +414,7 @@ def test_corrupt_position_rows_fail_closed(tmp_path, column: str, value: str) ->
         ("filled_base_fee", "-0.1"),
     ],
 )
-def test_corrupt_approval_rows_fail_closed(tmp_path, column: str, value: str) -> None:
+def test_corrupt_approval_rows_fail_closed(tmp_path, column: str, value: object) -> None:
     path = tmp_path / "risk.sqlite"
     store, service = make_service(str(path))
     try:
@@ -427,13 +453,21 @@ def test_a_corrupt_risk_state_blocks_risk_status(tmp_path) -> None:
     [
         ("approved", "false"),
         ("signal_id", "other"),
+        ("signal_id", 123),
         ("approved_quantity", "NaN"),
+        ("approved_quantity", 100),
+        ("approved_quantity", True),
         ("approved_notional", "Infinity"),
         ("risk_amount", "oops"),
         ("reward_risk", "-Infinity"),
+        ("reasons", "reward_risk_too_low"),
+        ("reasons", [1]),
+        ("reasons", None),
+        ("rule_trace", "checked limits"),
+        ("rule_trace", [1]),
     ],
 )
-def test_corrupt_stored_decisions_fail_closed(tmp_path, field: str, value: str) -> None:
+def test_corrupt_stored_decisions_fail_closed(tmp_path, field: str, value: object) -> None:
     path = tmp_path / "risk.sqlite"
     store, service = make_service(str(path))
     try:
