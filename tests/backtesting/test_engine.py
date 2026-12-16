@@ -210,3 +210,24 @@ def test_engine_rejects_a_range_with_no_in_window_candles() -> None:
     )
     with pytest.raises(ValueError, match="no candles inside"):
         run_backtest_on_candles(candles, EntryOnce(), config)
+
+
+@pytest.mark.parametrize(
+    "signal",
+    [
+        Signal(Action.ENTER_LONG, stop_price=Decimal("NaN"), target_price=Decimal("120")),
+        Signal(Action.ENTER_LONG, stop_price=Decimal("90"), target_price=Decimal("Infinity")),
+    ],
+)
+def test_non_finite_entry_signal_is_recorded_as_invalid(signal: Signal) -> None:
+    candles = make_candles(10)
+    strategy = ScriptedStrategy({0: signal})
+    config = make_config(
+        start_ms=JAN_1_2025_MS,
+        end_ms=JAN_1_2025_MS + 10 * HOUR_MS,
+    )
+
+    result = run_backtest_on_candles(candles, strategy, config)
+
+    assert result.trades == ()
+    assert any(event.reason == SkipReason.INVALID_SIGNAL.value for event in result.events)

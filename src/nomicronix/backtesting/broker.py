@@ -71,13 +71,18 @@ class Broker:
         if self.position is not None:
             self._event(candle, "skip", SkipReason.IGNORED_ENTRY, signal.reason)
             return False
-        if signal.stop_price is None:
-            self._event(candle, "skip", SkipReason.INVALID_SIGNAL, "entry has no stop")
+        stop = signal.stop_price
+        target = signal.target_price
+        if stop is None or not stop.is_finite() or stop <= 0:
+            self._event(
+                candle, "skip", SkipReason.INVALID_SIGNAL, "entry stop is missing or invalid"
+            )
+            return False
+        if target is not None and (not target.is_finite() or target <= 0):
+            self._event(candle, "skip", SkipReason.INVALID_SIGNAL, "entry target is invalid")
             return False
 
         fill_price = apply_slippage(candle.open, self.config.slippage_bps, buying=True)
-        stop = signal.stop_price
-        target = signal.target_price
         if fill_price <= stop or (target is not None and fill_price >= target):
             self._event(candle, "skip", SkipReason.SKIPPED_GAP, signal.reason)
             return False

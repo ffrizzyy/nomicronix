@@ -168,3 +168,25 @@ def test_target_miss_leaves_position_open() -> None:
     )
     assert not broker.check_stop_target(quiet)
     assert broker.position is not None
+
+
+@pytest.mark.parametrize(
+    "signal",
+    [
+        Signal(Action.ENTER_LONG, stop_price=None),
+        Signal(Action.ENTER_LONG, stop_price=Decimal("NaN")),
+        Signal(Action.ENTER_LONG, stop_price=Decimal("Infinity")),
+        Signal(Action.ENTER_LONG, stop_price=Decimal("0")),
+        Signal(Action.ENTER_LONG, stop_price=Decimal("-1")),
+        Signal(Action.ENTER_LONG, stop_price=Decimal("90"), target_price=Decimal("NaN")),
+        Signal(Action.ENTER_LONG, stop_price=Decimal("90"), target_price=Decimal("Infinity")),
+        Signal(Action.ENTER_LONG, stop_price=Decimal("90"), target_price=Decimal("0")),
+    ],
+)
+def test_invalid_entry_levels_are_skipped(signal: Signal) -> None:
+    broker = make_broker()
+    candle = make_candle(JAN_1_2025_MS, open_price="100")
+
+    assert not broker.try_open(candle, signal)
+    assert broker.position is None
+    assert broker.events[-1].reason == SkipReason.INVALID_SIGNAL.value

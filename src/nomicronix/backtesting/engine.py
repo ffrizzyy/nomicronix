@@ -115,10 +115,10 @@ def run_backtest_on_candles(
 
 
 def _valid_entry(signal: Signal, candle: Candle) -> bool:
-    if signal.stop_price is None:
+    stop = signal.stop_price
+    if stop is None or not stop.is_finite() or stop <= 0 or stop >= candle.close:
         return False
-    if signal.stop_price >= candle.close:
-        return False
-    if signal.target_price is not None and signal.target_price <= candle.close:
+    target = signal.target_price
+    if target is not None and (not target.is_finite() or target <= 0 or target <= candle.close):
         return False
     return True
