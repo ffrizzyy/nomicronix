@@ -216,3 +216,16 @@ def test_invalid_entry_levels_are_skipped(signal: Signal) -> None:
     assert not broker.try_open(candle, signal)
     assert broker.position is None
     assert broker.events[-1].reason == SkipReason.INVALID_SIGNAL.value
+
+
+def test_entry_gap_check_uses_the_next_open_not_the_slipped_fill() -> None:
+    below_stop = make_candle(JAN_1_2025_MS, open_price="89.99")
+    at_target = make_candle(JAN_1_2025_MS, open_price="119.97")
+    broker = make_broker(slippage_bps=Decimal("5"))
+    assert not broker.try_open(below_stop, entry())
+    assert broker.events[-1].reason == SkipReason.SKIPPED_GAP.value
+
+    broker = make_broker(slippage_bps=Decimal("5"))
+    assert broker.try_open(at_target, entry())
+    assert broker.position is not None
+    assert broker.position.entry_price == Decimal("119.97") * (Decimal(1) + Decimal("0.0005"))

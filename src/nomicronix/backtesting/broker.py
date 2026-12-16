@@ -82,10 +82,10 @@ class Broker:
             self._event(candle, "skip", SkipReason.INVALID_SIGNAL, "entry target is invalid")
             return False
 
-        fill_price = apply_slippage(candle.open, self.config.slippage_bps, buying=True)
-        if fill_price <= stop or (target is not None and fill_price >= target):
+        if candle.open <= stop or (target is not None and candle.open >= target):
             self._event(candle, "skip", SkipReason.SKIPPED_GAP, signal.reason)
             return False
+        fill_price = apply_slippage(candle.open, self.config.slippage_bps, buying=True)
 
         budget = self.sizer.notional(self.cash, self.cash)
         quantity = floor_to_step(budget / fill_price, self.config.quantity_step)

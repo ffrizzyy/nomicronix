@@ -148,3 +148,9 @@ def test_decimal_strings_are_trimmed_of_trailing_zeros() -> None:
     assert payload["config"]["initial_cash"] == "1000"
     assert not payload["config"]["initial_cash"].endswith(".00")
     assert Decimal(payload["config"]["initial_cash"]) == Decimal("1000")
+
+
+@pytest.mark.parametrize("value", ["1e400", "1e-400"])
+def test_config_rejects_decimals_outside_float_range(value: str) -> None:
+    with pytest.raises(ValueError, match="outside the supported numeric range"):
+        make_config(initial_cash=Decimal(value))

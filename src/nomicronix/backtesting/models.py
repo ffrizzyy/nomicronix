@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import StrEnum
@@ -127,6 +128,9 @@ class BacktestConfig:
                 raise ValueError(f"{name} must be a Decimal")
             if not decimal_value.is_finite():
                 raise ValueError(f"{name} must be finite")
+            converted = float(decimal_value)
+            if not math.isfinite(converted) or (decimal_value > 0 and converted == 0):
+                raise ValueError(f"{name} is outside the supported numeric range")
         if self.initial_cash <= 0:
             raise ValueError("initial_cash must be positive")
         if self.fee_bps < 0 or self.slippage_bps < 0:
