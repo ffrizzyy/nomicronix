@@ -24,6 +24,13 @@ from nomicronix.risk_engine.state import PortfolioState
 from nomicronix.risk_engine.store import ApprovalError, RiskStateStore, StoreError
 
 
+def _decision_decimal(raw: Mapping[str, object], name: str) -> Decimal:
+    value = Decimal(str(raw[name]))
+    if not value.is_finite():
+        raise ValueError(f"{name} must be finite")
+    return value
+
+
 class RiskService:
     def __init__(
         self,
@@ -98,13 +105,19 @@ class RiskService:
             raw = json.loads(str(rows[-1]["decision_json"]))
             if not isinstance(raw, dict):
                 raise ValueError("decision must be an object")
+            approved = raw["approved"]
+            if not isinstance(approved, bool):
+                raise ValueError("approved must be a boolean")
+            stored_signal_id = str(raw["signal_id"])
+            if stored_signal_id != signal_id:
+                raise ValueError("signal_id does not match the requested signal")
             return RiskDecision(
-                approved=bool(raw["approved"]),
-                signal_id=str(raw["signal_id"]),
-                approved_quantity=Decimal(str(raw["approved_quantity"])),
-                approved_notional=Decimal(str(raw["approved_notional"])),
-                risk_amount=Decimal(str(raw["risk_amount"])),
-                reward_risk=Decimal(str(raw["reward_risk"])),
+                approved=approved,
+                signal_id=stored_signal_id,
+                approved_quantity=_decision_decimal(raw, "approved_quantity"),
+                approved_notional=_decision_decimal(raw, "approved_notional"),
+                risk_amount=_decision_decimal(raw, "risk_amount"),
+                reward_risk=_decision_decimal(raw, "reward_risk"),
                 reasons=tuple(RejectReason(str(reason)) for reason in raw.get("reasons", ())),
                 rule_trace=tuple(str(step) for step in raw.get("rule_trace", ())),
             )

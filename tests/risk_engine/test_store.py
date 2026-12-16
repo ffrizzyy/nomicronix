@@ -1,4 +1,5 @@
 import json
+import sqlite3
 from decimal import Decimal
 
 import pytest
@@ -296,3 +297,162 @@ def test_a_non_finite_mark_is_rejected_without_changing_state(tmp_path, price: s
         assert after.exposure == before.exposure
     finally:
         store.close()
+
+
+def _execute(path, sql: str, params: tuple[object, ...] = ()) -> None:
+    conn = sqlite3.connect(str(path))
+    try:
+        conn.execute(sql, params)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("cash", "NaN"),
+        ("cash", "oops"),
+        ("cash", "-1"),
+        ("peak_equity", "Infinity"),
+        ("peak_equity", "0"),
+        ("day_start_equity", "-5"),
+        ("realized_pnl_today", "NaN"),
+        ("day_utc", "not-a-date"),
+        ("kill_switch_json", "{bad json"),
+        ("kill_switch_json", "[]"),
+        ("last_mark_ms", "oops"),
+    ],
+)
+def test_corrupt_risk_state_rows_fail_closed(tmp_path, column: str, value: str) -> None:
+    path = tmp_path / "risk.sqlite"
+    store, service = make_service(str(path))
+    try:
+        service.status()
+    finally:
+        store.close()
+    _execute(path, f"UPDATE risk_state SET {column} = ? WHERE id = 1", (value,))
+
+    reopened = RiskStateStore(path)
+    try:
+        with pytest.raises(StoreError):
+            reopened.load_state(NOW_MS, Decimal("1000"))
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("quantity", "NaN"),
+        ("quantity", "0"),
+        ("entry_price", "oops"),
+        ("stop_price", "-1"),
+        ("current_price", "Infinity"),
+        ("entry_fee", "-0.1"),
+        ("opened_at_ms", "oops"),
+    ],
+)
+def test_corrupt_position_rows_fail_closed(tmp_path, column: str, value: str) -> None:
+    path = tmp_path / "risk.sqlite"
+    store, service = make_service(str(path))
+    try:
+        service.check(make_proposal(), make_instrument())
+        service.record_fill("sig-1", open_fill())
+    finally:
+        store.close()
+    _execute(path, f"UPDATE positions SET {column} = ? WHERE symbol = 'BTC/USDT'", (value,))
+
+    reopened = RiskStateStore(path)
+    try:
+        with pytest.raises(StoreError):
+            reopened.load_state(NOW_MS, Decimal("1000"))
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("quantity", "NaN"),
+        ("quantity", "0"),
+        ("notional", "oops"),
+        ("stop_price", "Infinity"),
+        ("target_price", "-1"),
+        ("created_at_ms", "oops"),
+        ("consumed_at_ms", "oops"),
+        ("filled_quantity", "-1"),
+        ("filled_quantity", "NaN"),
+        ("filled_notional", "Infinity"),
+        ("filled_quote_fee", "oops"),
+        ("filled_base_fee", "-0.1"),
+    ],
+)
+def test_corrupt_approval_rows_fail_closed(tmp_path, column: str, value: str) -> None:
+    path = tmp_path / "risk.sqlite"
+    store, service = make_service(str(path))
+    try:
+        service.check(make_proposal(), make_instrument())
+    finally:
+        store.close()
+    _execute(path, f"UPDATE approvals SET {column} = ? WHERE signal_id = 'sig-1'", (value,))
+
+    reopened = RiskStateStore(path)
+    try:
+        with pytest.raises(StoreError):
+            reopened.load_approval("sig-1")
+    finally:
+        reopened.close()
+
+
+def test_a_corrupt_risk_state_blocks_risk_status(tmp_path) -> None:
+    path = tmp_path / "risk.sqlite"
+    store, service = make_service(str(path))
+    try:
+        service.status()
+    finally:
+        store.close()
+    _execute(path, "UPDATE risk_state SET cash = 'NaN' WHERE id = 1")
+
+    reopened, reopened_service = make_service(str(path))
+    try:
+        with pytest.raises(StoreError, match="finite"):
+            reopened_service.status()
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("approved", "false"),
+        ("signal_id", "other"),
+        ("approved_quantity", "NaN"),
+        ("approved_notional", "Infinity"),
+        ("risk_amount", "oops"),
+        ("reward_risk", "-Infinity"),
+    ],
+)
+def test_corrupt_stored_decisions_fail_closed(tmp_path, field: str, value: str) -> None:
+    path = tmp_path / "risk.sqlite"
+    store, service = make_service(str(path))
+    try:
+        assert service.check(make_proposal(), make_instrument()).approved
+        rows = store.decisions_for("sig-1")
+        payload = json.loads(str(rows[-1]["decision_json"]))
+        assert payload["approved"] is True
+    finally:
+        store.close()
+    payload[field] = value
+    _execute(
+        path,
+        "UPDATE decisions SET decision_json = ? WHERE signal_id = 'sig-1'",
+        (json.dumps(payload),),
+    )
+
+    reopened, reopened_service = make_service(str(path))
+    try:
+        with pytest.raises(StoreError, match="corrupt"):
+            reopened_service.decision("sig-1")
+    finally:
+        reopened.close()

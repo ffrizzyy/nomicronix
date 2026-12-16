@@ -109,11 +109,58 @@ def _json(value: object) -> str:
 def _kill_from_json(raw: str | None) -> KillSwitch | None:
     if raw is None:
         return None
-    data = json.loads(raw)
-    return KillSwitch(
-        reason=str(data["reason"]),
-        engaged_at_ms=int(data["engaged_at_ms"]),
-        engaged_by=str(data["engaged_by"]),
+    try:
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError("kill switch must be an object")
+        return KillSwitch(
+            reason=str(data["reason"]),
+            engaged_at_ms=int(data["engaged_at_ms"]),
+            engaged_by=str(data["engaged_by"]),
+        )
+    except (ArithmeticError, KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise StoreError(f"risk state kill switch is corrupt: {exc}") from exc
+
+
+def _decimal(
+    raw: object, *, field: str, positive: bool = False, non_negative: bool = False
+) -> Decimal:
+    try:
+        value = Decimal(str(raw))
+    except (ArithmeticError, TypeError, ValueError) as exc:
+        raise StoreError(f"{field} is corrupt: {exc}") from exc
+    if not value.is_finite():
+        raise StoreError(f"{field} must be finite")
+    if positive and value <= 0:
+        raise StoreError(f"{field} must be positive")
+    if non_negative and value < 0:
+        raise StoreError(f"{field} must not be negative")
+    return value
+
+
+def _integer(raw: object, *, field: str) -> int:
+    try:
+        return int(str(raw))
+    except (TypeError, ValueError) as exc:
+        raise StoreError(f"{field} is corrupt: {exc}") from exc
+
+
+def _load_position(row: sqlite3.Row) -> Position:
+    symbol = str(row["symbol"])
+    signal_id = str(row["signal_id"])
+    prefix = f"position {symbol} ({signal_id})"
+    return Position(
+        symbol=symbol,
+        quantity=_decimal(row["quantity"], field=f"{prefix} quantity", positive=True),
+        entry_price=_decimal(row["entry_price"], field=f"{prefix} entry_price", positive=True),
+        stop_price=_decimal(row["stop_price"], field=f"{prefix} stop_price", positive=True),
+        target_price=_decimal(row["target_price"], field=f"{prefix} target_price", positive=True),
+        current_price=_decimal(
+            row["current_price"], field=f"{prefix} current_price", positive=True
+        ),
+        opened_at_ms=_integer(row["opened_at_ms"], field=f"{prefix} opened_at_ms"),
+        signal_id=signal_id,
+        entry_fee=_decimal(row["entry_fee"], field=f"{prefix} entry_fee", non_negative=True),
     )
 
 
@@ -235,28 +282,24 @@ class RiskStateStore:
             return state
 
         positions = {
-            r["symbol"]: Position(
-                symbol=str(r["symbol"]),
-                quantity=Decimal(str(r["quantity"])),
-                entry_price=Decimal(str(r["entry_price"])),
-                stop_price=Decimal(str(r["stop_price"])),
-                target_price=Decimal(str(r["target_price"])),
-                current_price=Decimal(str(r["current_price"])),
-                opened_at_ms=int(r["opened_at_ms"]),
-                signal_id=str(r["signal_id"]),
-                entry_fee=Decimal(str(r["entry_fee"])),
-            )
+            str(r["symbol"]): _load_position(r)
             for r in self._conn.execute("SELECT * FROM positions")
         }
+        try:
+            day_utc = date.fromisoformat(str(row["day_utc"]))
+        except ValueError as exc:
+            raise StoreError(f"risk state day_utc is corrupt: {exc}") from exc
         return PortfolioState(
-            cash=Decimal(str(row["cash"])),
+            cash=_decimal(row["cash"], field="risk state cash", non_negative=True),
             positions=positions,
-            peak_equity=Decimal(str(row["peak_equity"])),
-            day_start_equity=Decimal(str(row["day_start_equity"])),
-            day_utc=date.fromisoformat(str(row["day_utc"])),
-            realized_pnl_today=Decimal(str(row["realized_pnl_today"])),
+            peak_equity=_decimal(row["peak_equity"], field="risk state peak_equity", positive=True),
+            day_start_equity=_decimal(
+                row["day_start_equity"], field="risk state day_start_equity", positive=True
+            ),
+            day_utc=day_utc,
+            realized_pnl_today=_decimal(row["realized_pnl_today"], field="risk state pnl"),
             kill_switch=_kill_from_json(row["kill_switch_json"]),
-            last_mark_ms=int(row["last_mark_ms"]),
+            last_mark_ms=_integer(row["last_mark_ms"], field="risk state last_mark_ms"),
         )
 
     def save_state(self, state: PortfolioState, now_ms: int) -> None:
@@ -375,24 +418,45 @@ class RiskStateStore:
         ).fetchone()
         if row is None:
             return None
+        prefix = f"approval {signal_id}"
         return Approval(
             signal_id=str(row["signal_id"]),
             symbol=str(row["symbol"]),
-            quantity=Decimal(str(row["quantity"])),
-            notional=Decimal(str(row["notional"])),
-            stop_price=Decimal(str(row["stop_price"])),
-            target_price=Decimal(str(row["target_price"])),
-            created_at_ms=int(row["created_at_ms"]),
-            consumed_at_ms=None if row["consumed_at_ms"] is None else int(row["consumed_at_ms"]),
-            filled_quantity=Decimal(str(row["filled_quantity"])),
+            quantity=_decimal(row["quantity"], field=f"{prefix} quantity", positive=True),
+            notional=_decimal(row["notional"], field=f"{prefix} notional", positive=True),
+            stop_price=_decimal(row["stop_price"], field=f"{prefix} stop_price", positive=True),
+            target_price=_decimal(
+                row["target_price"], field=f"{prefix} target_price", positive=True
+            ),
+            created_at_ms=_integer(row["created_at_ms"], field=f"{prefix} created_at_ms"),
+            consumed_at_ms=(
+                None
+                if row["consumed_at_ms"] is None
+                else _integer(row["consumed_at_ms"], field=f"{prefix} consumed_at_ms")
+            ),
+            filled_quantity=_decimal(
+                row["filled_quantity"], field=f"{prefix} filled_quantity", non_negative=True
+            ),
             filled_notional=(
-                None if row["filled_notional"] is None else Decimal(str(row["filled_notional"]))
+                None
+                if row["filled_notional"] is None
+                else _decimal(
+                    row["filled_notional"], field=f"{prefix} filled_notional", non_negative=True
+                )
             ),
             filled_quote_fee=(
-                None if row["filled_quote_fee"] is None else Decimal(str(row["filled_quote_fee"]))
+                None
+                if row["filled_quote_fee"] is None
+                else _decimal(
+                    row["filled_quote_fee"], field=f"{prefix} filled_quote_fee", non_negative=True
+                )
             ),
             filled_base_fee=(
-                None if row["filled_base_fee"] is None else Decimal(str(row["filled_base_fee"]))
+                None
+                if row["filled_base_fee"] is None
+                else _decimal(
+                    row["filled_base_fee"], field=f"{prefix} filled_base_fee", non_negative=True
+                )
             ),
         )
 
