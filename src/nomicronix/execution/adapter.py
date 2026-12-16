@@ -378,6 +378,8 @@ def _order_from_ccxt(
     fee = Decimal(0)
     fee_currencies: set[str] = set()
     fee_raw = raw.get("fee")
+    if fee_raw is None:
+        fee_raw = raw.get("fees")
     fee_items = fee_raw if isinstance(fee_raw, list) else [fee_raw]
     for item in fee_items:
         if not isinstance(item, dict):
