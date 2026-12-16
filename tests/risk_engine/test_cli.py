@@ -113,6 +113,23 @@ def test_mark_updates_equity(tmp_path, capsys) -> None:
     assert '"equity": "1000"' in capsys.readouterr().out
 
 
+def test_mark_earlier_than_the_last_mark_returns_one(tmp_path, capsys) -> None:
+    prices = write_json(tmp_path / "prices.json", {"BTC/USDT": "110"})
+    assert main(["mark", *base_args(tmp_path), "--prices", prices]) == 0
+    capsys.readouterr()
+
+    earlier = [
+        "--db",
+        str(tmp_path / "risk.sqlite"),
+        "--config",
+        CONFIG,
+        "--now-ms",
+        str(NOW_MS - 1),
+    ]
+    assert main(["mark", *earlier, "--prices", prices]) == 1
+    assert "earlier than the last mark" in capsys.readouterr().err
+
+
 def test_invalid_proposal_returns_one(tmp_path, capsys) -> None:
     proposal = write_json(tmp_path / "proposal.json", {"signal_id": "incomplete"})
     assert main(["check", *base_args(tmp_path), "--proposal", proposal]) == 1

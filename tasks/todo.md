@@ -65,6 +65,7 @@ rollover, open/close fills, drawdown auto-kill and manual resume.
 
 **Acceptance criteria:**
 - [x] Marking updates equity, peak and last mark time
+- [x] A mark timestamp earlier than the last mark is rejected without changing state
 - [x] A 10% drawdown engages the kill switch exactly once
 - [x] A UTC day rollover resets the daily loss budget but not the kill switch
 - [x] Open/close fills update cash, positions and realized P&L correctly

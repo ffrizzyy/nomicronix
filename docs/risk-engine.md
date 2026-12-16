@@ -236,7 +236,8 @@ an empty allowlist and malformed TOML.
 - A UTC day rollover resets `day_start_equity` and `realized_pnl_today`. It does not
   reset the kill switch.
 - `mark` updates current prices, recomputes equity, raises the peak and engages the
-  kill switch if drawdown reaches the limit.
+  kill switch if drawdown reaches the limit. Marks must be monotonic: a timestamp
+  earlier than `last_mark_ms` is rejected without changing state.
 - A drawdown breach is also fail-closed inside `check`; the decision and the
   kill-switch state are written in the same transaction.
 

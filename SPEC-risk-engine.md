@@ -259,7 +259,8 @@ size is 1 unit (100 USDT notional), which is inside the 250 USDT position cap.
 - A UTC day rollover resets `day_start_equity` and `realized_pnl_today`. The
   kill switch does **not** reset on a day boundary.
 - `mark` updates current prices, recomputes equity, updates `peak_equity` and
-  engages the kill switch if drawdown reaches the limit.
+  engages the kill switch if drawdown reaches the limit. Marks must be monotonic:
+  a `now_ms` earlier than `last_mark_ms` is rejected without changing state.
 - A drawdown breach is fail-closed in `check` even if `mark` has not persisted it
   yet: the decision is `MAX_DRAWDOWN` and the service persists the kill switch in
   the same transaction.

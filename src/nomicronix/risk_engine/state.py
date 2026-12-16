@@ -73,6 +73,10 @@ class PortfolioState:
         now_ms: int,
         limits: RiskLimits,
     ) -> RiskSnapshot:
+        if now_ms < self.last_mark_ms:
+            raise ValueError(
+                f"mark time {now_ms} is earlier than the last mark {self.last_mark_ms}"
+            )
         for symbol, price in prices.items():
             if price <= 0:
                 raise ValueError(f"price for {symbol} must be positive")

@@ -46,6 +46,22 @@ def test_drawdown_engages_kill_switch() -> None:
     assert snapshot.kill_switch.engaged_by == "risk-engine"
 
 
+def test_mark_rejects_a_backward_timestamp_without_changing_state() -> None:
+    state = PortfolioState.new(Decimal("1000"), NOW_MS)
+    state.apply_open("sig-1", open_fill(), stop_price=Decimal("95"), target_price=Decimal("115"))
+    snapshot = state.mark({"BTC/USDT": Decimal("110")}, NOW_MS + 10, RiskLimits())
+    assert snapshot.equity == Decimal("1010")
+    marked_price = state.positions["BTC/USDT"].current_price
+
+    with pytest.raises(ValueError, match="earlier than the last mark"):
+        state.mark({"BTC/USDT": Decimal("90")}, NOW_MS + 5, RiskLimits())
+
+    assert state.last_mark_ms == NOW_MS + 10
+    assert state.peak_equity == Decimal("1010")
+    assert state.positions["BTC/USDT"].current_price == marked_price
+    assert state.kill_switch is None
+
+
 def test_day_rollover_resets_loss_budget_but_not_kill_switch() -> None:
     state = PortfolioState.new(Decimal("1000"), NOW_MS)
     state.cash = Decimal("950")
