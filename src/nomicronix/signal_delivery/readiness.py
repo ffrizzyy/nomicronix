@@ -154,9 +154,10 @@ def evaluate_readiness(
         record.signal_id for record in store.all_deliveries() if record.status.value == "delivered"
     }
     pending_exits = store.list_pending_exits()
+    pending_opens = store.list_pending_opens()
     missing_trades = sorted(delivered_ids - trade_ids)
     missing_deliveries = sorted(trade_ids - delivered_ids)
-    integrity_ok = delivered_ids == trade_ids and not pending_exits
+    integrity_ok = delivered_ids == trade_ids and not pending_exits and not pending_opens
     if integrity_ok:
         integrity_actual = f"{len(delivered_ids)} delivered, {len(trade_ids)} trades"
     else:
@@ -168,6 +169,10 @@ def evaluate_readiness(
         if pending_exits:
             parts.append(
                 "unresolved pending exits: " + ", ".join(item.signal_id for item in pending_exits)
+            )
+        if pending_opens:
+            parts.append(
+                "unresolved pending opens: " + ", ".join(item.signal_id for item in pending_opens)
             )
         integrity_actual = "; ".join(parts)
 
@@ -212,7 +217,7 @@ def evaluate_readiness(
             label="delivered alerts vs paper trades",
             passed=integrity_ok,
             actual=integrity_actual,
-            required="same signal ids, 0 pending exits",
+            required="same signal ids, 0 pending exits, 0 pending opens",
         ),
     )
 
@@ -254,7 +259,7 @@ def unavailable_readiness(reason: str) -> ReadinessReport:
             (
                 "ledger-integrity",
                 "delivered alerts vs paper trades",
-                "same signal ids, 0 pending exits",
+                "same signal ids, 0 pending exits, 0 pending opens",
             ),
         )
     )

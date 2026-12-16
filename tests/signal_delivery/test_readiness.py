@@ -7,6 +7,7 @@ from nomicronix.signal_delivery.models import (
     DeliveryRecord,
     DeliveryStatus,
     PaperTrade,
+    PendingOpen,
 )
 from nomicronix.signal_delivery.readiness import (
     PromotionCriteria,
@@ -344,3 +345,25 @@ def test_render_and_payload_are_stable() -> None:
     finally:
         empty.close()
     assert "NOT READY" in render_readiness(not_ready)
+
+
+def test_an_unresolved_pending_open_breaks_ledger_integrity() -> None:
+    store = DeliveryStore(":memory:")
+    try:
+        seed(store, winning_trades())
+        store.put_pending_open(
+            PendingOpen(
+                signal_id=winning_trades()[0].signal_id,
+                payload_json="{}",
+                opened_at_ms=START_MS,
+            )
+        )
+        report = evaluate_readiness(store, PromotionCriteria())
+    finally:
+        store.close()
+
+    assert not report.ready
+    failed = {item.key for item in report.criteria if not item.passed}
+    assert failed == {"ledger-integrity"}
+    detail = next(item.actual for item in report.criteria if item.key == "ledger-integrity")
+    assert "unresolved pending opens" in detail

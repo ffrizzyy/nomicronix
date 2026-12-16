@@ -7,6 +7,7 @@ from nomicronix.signal_delivery.models import (
     InstrumentRules,
     Notification,
     PaperTrade,
+    PendingOpen,
 )
 from tests.signal_delivery.fakes import make_notification
 
@@ -215,3 +216,24 @@ def test_paper_trade_rejects_non_finite_exit_fields() -> None:
             exit_reason="target",
             realized_pnl=Decimal("inf"),
         )
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("signal_id", " ", "signal id"),
+        ("payload_json", "", "payload"),
+        ("opened_at_ms", 0, "opened_at_ms"),
+        ("opened_at_ms", True, "integer"),
+        ("opened_at_ms", "1000", "integer"),
+    ],
+)
+def test_pending_open_field_validation(field: str, value: object, message: str) -> None:
+    fields = {
+        "signal_id": "sig-1",
+        "payload_json": "{}",
+        "opened_at_ms": 1_000,
+    }
+    fields[field] = value
+    with pytest.raises(ValueError, match=message):
+        PendingOpen(**fields)  # type: ignore[arg-type]

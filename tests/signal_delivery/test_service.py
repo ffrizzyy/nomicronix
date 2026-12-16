@@ -827,3 +827,158 @@ def test_tick_fails_closed_on_a_future_dated_pending_exit(harness: Harness) -> N
     trade = harness.delivery_store.get_trade(signal.signal_id)
     assert trade is not None and trade.is_open
     assert harness.risk.status().open_positions == 1
+
+
+def test_tick_recovers_a_pending_open_after_a_crash_before_the_risk_fill(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    signal = make_candidate()
+
+    def crash(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("simulated crash before the risk fill")
+
+    monkeypatch.setattr(harness.risk, "record_fill", crash)
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        harness.service.deliver(signal)
+    monkeypatch.undo()
+
+    assert harness.risk.positions() == ()
+    assert harness.delivery_store.get_trade(signal.signal_id) is None
+    assert harness.delivery_store.get_delivery(signal.signal_id) is None
+    assert [item.signal_id for item in harness.delivery_store.list_pending_opens()] == [
+        signal.signal_id
+    ]
+
+    at_ms = signal.created_at_ms + 60_000
+    result = harness.service.tick({"BTC/USDT": Decimal("105")}, now_ms=at_ms)
+
+    assert result.closed == ()
+    assert len(result.still_open) == 1
+    assert result.still_open[0].signal_id == signal.signal_id
+    assert harness.delivery_store.list_pending_opens() == []
+    assert harness.delivery_store.get_trade(signal.signal_id) is not None
+    record = harness.delivery_store.get_delivery(signal.signal_id)
+    assert record is not None
+    assert record.status is DeliveryStatus.PENDING
+    assert harness.risk.status(now_ms=at_ms).open_positions == 1
+
+    retried = harness.service.retry_outbox()
+    assert [item.signal_id for item in retried] == [signal.signal_id]
+    assert [item.signal_id for item in harness.sinks[0].sent] == [signal.signal_id]
+    assert harness.delivery_store.delivery_totals().delivered == 1
+
+
+def test_tick_recovers_a_pending_open_before_the_trade_and_closes_on_the_same_tick(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    signal = make_candidate()
+
+    def crash(trade: object) -> None:
+        raise RuntimeError("simulated crash before the paper trade")
+
+    monkeypatch.setattr(harness.delivery_store, "put_trade", crash)
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        harness.service.deliver(signal)
+    monkeypatch.undo()
+
+    assert harness.delivery_store.get_trade(signal.signal_id) is None
+    assert harness.delivery_store.get_delivery(signal.signal_id) is None
+    assert len(harness.delivery_store.list_pending_opens()) == 1
+
+    at_ms = signal.created_at_ms + 60_000
+    result = harness.service.tick({"BTC/USDT": Decimal("94")}, now_ms=at_ms)
+
+    assert len(result.closed) == 1
+    assert result.closed[0].exit_reason == "stop"
+    assert result.closed[0].exit_price == Decimal("94")
+    assert result.still_open == ()
+    assert harness.delivery_store.list_pending_opens() == []
+    assert harness.risk.status(now_ms=at_ms).open_positions == 0
+    trade = harness.delivery_store.get_trade(signal.signal_id)
+    assert trade is not None and not trade.is_open
+    record = harness.delivery_store.get_delivery(signal.signal_id)
+    assert record is not None
+    assert record.status is DeliveryStatus.PENDING
+    assert harness.sinks[0].sent == []
+
+    harness.service.retry_outbox()
+    assert [item.signal_id for item in harness.sinks[0].sent] == [signal.signal_id]
+
+
+def test_tick_recovers_a_pending_open_after_a_crash_before_the_outbox_row(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    signal = make_candidate()
+
+    def crash(record: object) -> None:
+        raise RuntimeError("simulated crash before the outbox row")
+
+    monkeypatch.setattr(harness.delivery_store, "put_delivery", crash)
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        harness.service.deliver(signal)
+    monkeypatch.undo()
+
+    assert harness.delivery_store.get_trade(signal.signal_id) is not None
+    assert harness.delivery_store.get_delivery(signal.signal_id) is None
+    assert len(harness.delivery_store.list_pending_opens()) == 1
+
+    at_ms = signal.created_at_ms + 60_000
+    result = harness.service.tick({"BTC/USDT": Decimal("105")}, now_ms=at_ms)
+
+    assert result.closed == ()
+    assert harness.delivery_store.list_pending_opens() == []
+    assert len(harness.delivery_store.all_trades()) == 1
+    record = harness.delivery_store.get_delivery(signal.signal_id)
+    assert record is not None
+    assert record.status is DeliveryStatus.PENDING
+    assert harness.risk.status(now_ms=at_ms).open_positions == 1
+
+    harness.service.retry_outbox()
+    assert [item.signal_id for item in harness.sinks[0].sent] == [signal.signal_id]
+    assert len(harness.delivery_store.all_trades()) == 1
+
+
+def test_replay_after_a_crash_before_clearing_the_pending_open_recovers_it(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    signal = make_candidate()
+
+    def crash(signal_id: str) -> None:
+        raise RuntimeError("simulated crash before clearing the marker")
+
+    monkeypatch.setattr(harness.delivery_store, "delete_pending_open", crash)
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        harness.service.deliver(signal)
+    monkeypatch.undo()
+
+    record = harness.delivery_store.get_delivery(signal.signal_id)
+    assert record is not None
+    assert record.status is DeliveryStatus.PENDING
+    assert len(harness.delivery_store.list_pending_opens()) == 1
+
+    outcome = harness.service.deliver(signal)
+
+    assert outcome.action is DeliveryAction.RETRIED
+    assert harness.delivery_store.list_pending_opens() == []
+    assert [item.signal_id for item in harness.sinks[0].sent] == [signal.signal_id]
+    assert len(harness.delivery_store.all_trades()) == 1
+
+
+def test_tick_fails_closed_on_a_corrupt_pending_open(harness: Harness) -> None:
+    from nomicronix.signal_delivery.models import PendingOpen, StoreError
+
+    signal = make_candidate()
+    harness.delivery_store.put_pending_open(
+        PendingOpen(
+            signal_id=signal.signal_id,
+            payload_json="[]",
+            opened_at_ms=signal.created_at_ms,
+        )
+    )
+
+    with pytest.raises(StoreError, match="invalid notification payload"):
+        harness.service.tick({"BTC/USDT": Decimal("105")}, now_ms=signal.created_at_ms + 60_000)
+
+    assert len(harness.delivery_store.list_pending_opens()) == 1
+    assert harness.risk.positions() == ()
+    assert harness.sinks[0].sent == []

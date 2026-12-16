@@ -14,6 +14,7 @@ from nomicronix.signal_delivery.models import (
     DeliveryTotals,
     PaperTrade,
     PendingExit,
+    PendingOpen,
     StoreError,
 )
 
@@ -52,6 +53,12 @@ CREATE TABLE IF NOT EXISTS pending_exits (
     exit_reason    TEXT NOT NULL,
     closed_at_ms   INTEGER NOT NULL,
     realized_pnl   TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pending_opens (
+    signal_id      TEXT PRIMARY KEY,
+    payload_json   TEXT NOT NULL,
+    opened_at_ms   INTEGER NOT NULL
 );
 """
 
@@ -142,6 +149,17 @@ def _delivery_from_row(row: sqlite3.Row) -> DeliveryRecord:
         raise StoreError(f"delivery {row['signal_id']} is corrupt: {exc}") from exc
 
 
+def _pending_open_from_row(row: sqlite3.Row) -> PendingOpen:
+    try:
+        return PendingOpen(
+            signal_id=_text(row["signal_id"], "signal_id"),
+            payload_json=_text(row["payload_json"], "payload_json"),
+            opened_at_ms=_integer(row["opened_at_ms"], "opened_at_ms"),
+        )
+    except (ArithmeticError, TypeError, ValueError) as exc:
+        raise StoreError(f"pending open {row['signal_id']} is corrupt: {exc}") from exc
+
+
 class DeliveryStore:
     """One SQLite database for the outbox and the paper ledger."""
 
@@ -177,6 +195,7 @@ class DeliveryStore:
                     f"delivery database {path} is not initialized "
                     f"(missing {', '.join(sorted(missing))})"
                 )
+            self._pending_opens_present = "pending_opens" in tables
             return
         if str(path) != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -187,6 +206,7 @@ class DeliveryStore:
         self._conn.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}")
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.executescript(_SCHEMA)
+        self._pending_opens_present = True
 
     def close(self) -> None:
         self._conn.close()
@@ -349,6 +369,39 @@ class DeliveryStore:
     def list_pending_exits(self) -> list[PendingExit]:
         rows = self._conn.execute("SELECT * FROM pending_exits ORDER BY signal_id").fetchall()
         return [_pending_exit_from_row(row) for row in rows]
+
+    def put_pending_open(self, pending: PendingOpen) -> None:
+        with self._transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO pending_opens (signal_id, payload_json, opened_at_ms)
+                VALUES (?, ?, ?)
+                ON CONFLICT (signal_id) DO UPDATE SET
+                    payload_json = excluded.payload_json,
+                    opened_at_ms = excluded.opened_at_ms
+                """,
+                (pending.signal_id, pending.payload_json, pending.opened_at_ms),
+            )
+
+    def get_pending_open(self, signal_id: str) -> PendingOpen | None:
+        if not self._pending_opens_present:
+            return None
+        row = self._conn.execute(
+            "SELECT * FROM pending_opens WHERE signal_id = ?", (signal_id,)
+        ).fetchone()
+        return None if row is None else _pending_open_from_row(row)
+
+    def list_pending_opens(self) -> list[PendingOpen]:
+        if not self._pending_opens_present:
+            return []
+        rows = self._conn.execute(
+            "SELECT * FROM pending_opens ORDER BY opened_at_ms, signal_id"
+        ).fetchall()
+        return [_pending_open_from_row(row) for row in rows]
+
+    def delete_pending_open(self, signal_id: str) -> None:
+        with self._transaction() as conn:
+            conn.execute("DELETE FROM pending_opens WHERE signal_id = ?", (signal_id,))
 
     def close_trade(
         self,

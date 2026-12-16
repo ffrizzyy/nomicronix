@@ -18,6 +18,7 @@ from nomicronix.risk_engine.models import (
     utc_now_ms,
 )
 from nomicronix.risk_engine.service import RiskService
+from nomicronix.risk_engine.store import ApprovalError
 from nomicronix.signal_delivery.models import (
     DeliveryAction,
     DeliveryError,
@@ -28,6 +29,7 @@ from nomicronix.signal_delivery.models import (
     Notification,
     PaperTrade,
     PendingExit,
+    PendingOpen,
     RetryOutcome,
     StoreError,
     TickResult,
@@ -138,6 +140,15 @@ class DeliveryService:
         if existing is not None:
             if existing.status in {DeliveryStatus.DELIVERED, DeliveryStatus.REJECTED}:
                 return DeliveryOutcome(record=existing, action=DeliveryAction.SKIPPED)
+            pending = self._store.get_pending_open(signal.signal_id)
+            if pending is not None:
+                recovered_at = max(self._clock(), pending.opened_at_ms)
+                last_mark_ms = self._risk.status(now_ms=recovered_at).last_mark_ms
+                if recovered_at < last_mark_ms:
+                    raise StoreError(
+                        f"pending open {signal.signal_id} cannot recover before the last risk mark"
+                    )
+                self._recover_pending_open(pending, now=recovered_at)
             return self._send(existing, DeliveryAction.RETRIED)
 
         clock_ms = self._clock()
@@ -190,6 +201,13 @@ class DeliveryService:
             return DeliveryOutcome(record=record, action=DeliveryAction.REJECTED)
 
         if approval is None or approval.filled_quantity == 0:
+            self._store.put_pending_open(
+                PendingOpen(
+                    signal_id=signal.signal_id,
+                    payload_json=payload,
+                    opened_at_ms=now,
+                )
+            )
             fill = Fill(
                 action=FillAction.OPEN,
                 symbol=signal.symbol,
@@ -235,6 +253,7 @@ class DeliveryService:
             recorded_at_ms=now,
         )
         self._store.put_delivery(record)
+        self._store.delete_pending_open(signal.signal_id)
         return self._send(record, DeliveryAction.DELIVERED)
 
     def _validate_recovery(
@@ -290,6 +309,139 @@ class DeliveryService:
             or position.target_price != signal.target_price
         ):
             raise StoreError(f"risk book has no matching position for {signal.signal_id}")
+
+    def _recover_pending_opens(self, now: int) -> None:
+        for pending in self._store.list_pending_opens():
+            self._recover_pending_open(pending, now=now)
+
+    def _recover_pending_open(self, pending: PendingOpen, *, now: int) -> None:
+        if pending.opened_at_ms > now:
+            raise StoreError(f"pending open {pending.signal_id} is in the future")
+        try:
+            payload = json.loads(pending.payload_json)
+            if not isinstance(payload, dict):
+                raise ValueError("payload must be an object")
+            notification = notification_from_payload(payload)
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError, ArithmeticError) as exc:
+            raise StoreError(
+                f"pending open {pending.signal_id} has an invalid notification payload: {exc}"
+            ) from exc
+        if notification.signal_id != pending.signal_id:
+            raise StoreError(f"pending open {pending.signal_id} payload signal id does not match")
+        if not notification.approved:
+            raise StoreError(f"pending open {pending.signal_id} payload is not approved")
+        approval = self._risk.approval(pending.signal_id)
+        if approval is None:
+            raise StoreError(f"pending open {pending.signal_id} has no approval")
+        if (
+            approval.symbol != notification.symbol
+            or approval.stop_price != notification.stop_price
+            or approval.target_price != notification.target_price
+            or approval.quantity != notification.approved_quantity
+            or approval.notional != notification.approved_notional
+            or approval.notional != notification.entry_price * approval.quantity
+        ):
+            raise StoreError(f"pending open {pending.signal_id} does not match its approval")
+        if approval.filled_quantity not in (Decimal(0), approval.quantity):
+            raise StoreError(
+                f"pending open {pending.signal_id} has a partial fill that delivery cannot recover"
+            )
+        if approval.consumed_at_ms is None and approval.filled_quantity != 0:
+            raise StoreError(f"pending open {pending.signal_id} has an inconsistent fill state")
+        if approval.consumed_at_ms is not None and approval.filled_quantity != approval.quantity:
+            raise StoreError(f"pending open {pending.signal_id} is consumed without a full fill")
+        trade = PaperTrade(
+            signal_id=pending.signal_id,
+            symbol=notification.symbol,
+            quantity=approval.quantity,
+            entry_price=notification.entry_price,
+            stop_price=notification.stop_price,
+            target_price=notification.target_price,
+            opened_at_ms=pending.opened_at_ms,
+        )
+        existing_trade = self._store.get_trade(pending.signal_id)
+        if existing_trade is not None:
+            if not existing_trade.is_open:
+                raise StoreError(f"paper trade for {pending.signal_id} is already closed")
+            if (
+                existing_trade.symbol != trade.symbol
+                or existing_trade.quantity != trade.quantity
+                or existing_trade.entry_price != trade.entry_price
+                or existing_trade.stop_price != trade.stop_price
+                or existing_trade.target_price != trade.target_price
+                or existing_trade.opened_at_ms != trade.opened_at_ms
+            ):
+                raise StoreError(
+                    f"paper trade for {pending.signal_id} does not match the pending open"
+                )
+            trade = existing_trade
+        if approval.filled_quantity == 0:
+            try:
+                self._risk.record_fill(
+                    pending.signal_id,
+                    Fill(
+                        action=FillAction.OPEN,
+                        symbol=trade.symbol,
+                        quantity=trade.quantity,
+                        price=trade.entry_price,
+                        fee=Decimal(0),
+                        filled_at_ms=trade.opened_at_ms,
+                    ),
+                    now_ms=now,
+                    fill_key=f"delivery-open:{pending.signal_id}",
+                )
+            except (ApprovalError, ValueError) as exc:
+                raise StoreError(
+                    f"risk fill for pending open {pending.signal_id} failed: {exc}"
+                ) from exc
+        approval = self._risk.approval(pending.signal_id)
+        if (
+            approval is None
+            or approval.consumed_at_ms is None
+            or approval.filled_quantity != approval.quantity
+        ):
+            raise StoreError(f"risk fill for {pending.signal_id} did not consume the approval")
+        position = next(
+            (
+                item
+                for item in self._risk.positions(now_ms=now)
+                if item.signal_id == pending.signal_id
+            ),
+            None,
+        )
+        if (
+            position is None
+            or position.symbol != trade.symbol
+            or position.quantity != trade.quantity
+            or position.entry_price != trade.entry_price
+            or position.stop_price != trade.stop_price
+            or position.target_price != trade.target_price
+        ):
+            raise StoreError(f"risk book has no matching position for {pending.signal_id}")
+        existing_delivery = self._store.get_delivery(pending.signal_id)
+        if existing_delivery is not None:
+            if existing_delivery.payload_json != pending.payload_json:
+                raise StoreError(
+                    f"delivery payload for {pending.signal_id} does not match the pending open"
+                )
+            if existing_delivery.status not in {DeliveryStatus.PENDING, DeliveryStatus.FAILED}:
+                raise StoreError(
+                    f"delivery for {pending.signal_id} has unexpected status "
+                    f"{existing_delivery.status}"
+                )
+        trade_opened = existing_trade is None
+        if trade_opened:
+            self._store.put_trade(trade)
+        if existing_delivery is None:
+            self._store.put_delivery(
+                DeliveryRecord(
+                    signal_id=pending.signal_id,
+                    status=DeliveryStatus.PENDING,
+                    payload_json=pending.payload_json,
+                    recorded_at_ms=pending.opened_at_ms,
+                )
+            )
+        self._store.delete_pending_open(pending.signal_id)
 
     def deliver_file(self, path: str | Path) -> list[DeliveryOutcome]:
         outcomes: list[DeliveryOutcome] = []
@@ -375,6 +527,7 @@ class DeliveryService:
         last_mark_ms = self._risk.status(now_ms=now).last_mark_ms
         if now < last_mark_ms:
             raise ValueError(f"tick time {now} is earlier than the last mark {last_mark_ms}")
+        self._recover_pending_opens(now)
         closed: list[PaperTrade] = []
         for trade in self._store.open_trades():
             pending = self._store.get_pending_exit(trade.signal_id)

@@ -100,22 +100,27 @@ For each signal in file order:
    accepting future state.
 3. Call `RiskService.check` with `now_ms = signal.created_at_ms`.
 4. If rejected: store a `rejected` outbox row and do not send a trade alert.
-5. If approved: call `RiskService.record_fill` with one full OPEN fill at the
-   entry price, fee zero and deterministic key `delivery-open:<signal_id>`.
-   Persist the paper trade and the `pending` outbox row.
+5. If approved: persist a `pending_opens` intent with the rendered notification
+   payload and open time, then call `RiskService.record_fill` with one full OPEN
+   fill at the entry price, fee zero and deterministic key
+   `delivery-open:<signal_id>`. Persist the paper trade and the `pending` outbox
+   row, then delete the pending-open intent.
 6. Send the notification to every configured sink. Mark the row `delivered`; on
    a sink error mark it `failed` and raise `DeliveryError`.
 
 The outbox makes local delivery idempotent. A crash between the risk fill and
-the paper trade or outbox insert is auto-recovered on replay: the stored
-decision and approval must match the signal, the idempotent fill must produce a
-full risk position, and any existing paper trade must match; the missing trade
-or outbox row is recreated and sent. Inconsistent stored state fails closed with
-a store error. Open and exit fills use deterministic keys, so replaying after a
-crash is a no-op for state already committed. `tick` persists the chosen exit in
-`pending_exits` before the risk close; a crash after the risk close and before
-the trade close replays the stored exit even if the mark has moved, then closes
-the trade and removes the pending row atomically.
+the paper trade or outbox insert is auto-recovered on the next `tick` even
+without replaying the original signal, and is also recovered before resending a
+`pending` or `failed` row on replay. The stored pending-open payload, decision
+and approval must match the signal, the idempotent fill must produce a full risk
+position, and any existing paper trade or outbox row must match; the missing
+risk fill, trade or `pending` outbox row is recreated, and recovery never sends
+directly -- the outbox retry or replay sends. Inconsistent stored state fails
+closed with a store error. Open and exit fills use deterministic keys, so
+replaying after a crash is a no-op for state already committed. `tick` persists
+the chosen exit in `pending_exits` before the risk close; a crash after the risk
+close and before the trade close replays the stored exit even if the mark has
+moved, then closes the trade and removes the pending row atomically.
 
 ### Bounded outbox retries
 
@@ -130,7 +135,9 @@ There is no background daemon; an owner or scheduler invokes `retry`.
 
 ## Paper tracking
 
-`tick` takes a price map and a time. For each open trade whose symbol has a
+`tick` takes a price map and a time. It first recovers any persisted
+`pending_opens` intent whose risk fill, paper trade or outbox row is missing,
+without sending notifications. Then, for each open trade whose symbol has a
 price:
 
 - `price <= stop`: close at `min(stop, price)` with reason `stop`.
@@ -251,7 +258,7 @@ criteria pass, `2` when the record is not ready and `1` on bad input.
 | Expectancy after costs | `> 0` USDT/trade | Charges an assumed 20 bps round trip on fee-free paper fills |
 | Paper max drawdown | `<= 5%` | Half the live kill-switch limit |
 | Delivery health | 0 failed, 0 pending | A broken alert channel invalidates the record |
-| Ledger integrity | delivered ids == trade ids, 0 pending exits | Every approved alert has a paper trade; no orphan rows or unresolved exits |
+| Ledger integrity | delivered ids == trade ids, 0 pending exits, 0 pending opens | Every approved alert has a paper trade; no orphan rows or unresolved opens/exits |
 
 `--json` emits the same report with `kind = "execution-readiness"`, Decimal
 values as strings and one entry per criterion. The gate is a minimum bar, not
@@ -268,6 +275,10 @@ One SQLite database at `data/delivery.sqlite` (WAL and a 30-second busy timeout)
 - `pending_exits`: chosen exit price, reason, close time and realized P&L held
   between the risk close and the paper-trade close; deleted with the close. Primary key
   `signal_id`.
+- `pending_opens`: notification payload and open time held between the approval
+  and the paper-trade/outbox write; written before the risk open fill and
+  deleted after both rows exist. Primary key `signal_id`. Read-only stores opened
+  on older ledgers without this table treat it as empty.
 
 The risk database remains the source of truth for cash, equity, open positions
 and the decision journal. Delivery never writes those tables directly; it calls
@@ -304,7 +315,8 @@ and the decision journal. Delivery never writes those tables directly; it calls
   without creating it. A sink failure on an early signal does not drop later
   signals from the same file: each is still recorded in the outbox for retry.
 - **Ledger integrity.** Readiness compares delivered and paper-trade signal-id
-  sets and refuses any unresolved pending exit, not just equal row counts.
+  sets and refuses any unresolved pending exit or pending open, not just equal
+  row counts.
 - Telegram is the only remote sink. Email and webhooks are future work.
 - The promotion gate is a minimum bar, not proof of edge.
 - Signals are research inputs and paper trades are not evidence of future

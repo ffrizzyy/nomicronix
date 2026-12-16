@@ -254,6 +254,24 @@ class PendingExit:
 
 
 @dataclass(frozen=True, slots=True)
+class PendingOpen:
+    """An approved delivery intent persisted before the risk open fill."""
+
+    signal_id: str
+    payload_json: str
+    opened_at_ms: int
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.signal_id, str) or not self.signal_id.strip():
+            raise ValueError("pending open needs a signal id")
+        if not isinstance(self.payload_json, str) or not self.payload_json.strip():
+            raise ValueError("pending open needs a notification payload")
+        _integer("opened_at_ms", self.opened_at_ms)
+        if self.opened_at_ms <= 0:
+            raise ValueError("pending open opened_at_ms must be positive")
+
+
+@dataclass(frozen=True, slots=True)
 class DeliveryRecord:
     """One outbox row, keyed by signal id."""
 

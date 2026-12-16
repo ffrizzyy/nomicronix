@@ -9,6 +9,7 @@ from nomicronix.signal_delivery.models import (
     DeliveryTotals,
     PaperTrade,
     PendingExit,
+    PendingOpen,
     StoreError,
 )
 from nomicronix.signal_delivery.render import render_json
@@ -365,3 +366,79 @@ def test_corrupt_pending_exit_field_types_raise_store_error(column: str, value: 
             store.list_pending_exits()
     finally:
         store.close()
+
+
+def test_pending_open_round_trip_upsert_and_delete_is_idempotent() -> None:
+    store = DeliveryStore(":memory:")
+    try:
+        first = PendingOpen(signal_id="sig-2", payload_json='{"v": 1}', opened_at_ms=2_000)
+        second = PendingOpen(signal_id="sig-1", payload_json='{"v": 2}', opened_at_ms=1_000)
+        updated = PendingOpen(signal_id="sig-2", payload_json='{"v": 3}', opened_at_ms=3_000)
+        store.put_pending_open(first)
+        store.put_pending_open(second)
+        store.put_pending_open(updated)
+
+        assert store.get_pending_open("sig-2") == updated
+        assert store.get_pending_open("missing") is None
+        assert store.list_pending_opens() == [second, updated]
+
+        store.delete_pending_open("sig-2")
+        store.delete_pending_open("sig-2")
+        assert store.get_pending_open("sig-2") is None
+        assert store.list_pending_opens() == [second]
+    finally:
+        store.close()
+
+
+def test_corrupt_pending_open_row_raises_store_error() -> None:
+    store = DeliveryStore(":memory:")
+    try:
+        store._conn.execute(
+            "INSERT INTO pending_opens (signal_id, payload_json, opened_at_ms)"
+            " VALUES ('bad', '', 1)"
+        )
+        with pytest.raises(StoreError, match="corrupt"):
+            store.get_pending_open("bad")
+        with pytest.raises(StoreError, match="corrupt"):
+            store.list_pending_opens()
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("payload_json", b"{}"),
+        ("opened_at_ms", b"1"),
+        ("opened_at_ms", "oops"),
+    ],
+)
+def test_corrupt_pending_open_field_types_raise_store_error(column: str, value: object) -> None:
+    store = DeliveryStore(":memory:")
+    try:
+        pending = PendingOpen(signal_id="sig-open", payload_json="{}", opened_at_ms=1_000)
+        store.put_pending_open(pending)
+        store._conn.execute(
+            f"UPDATE pending_opens SET {column} = ? WHERE signal_id = ?",
+            (value, pending.signal_id),
+        )
+        with pytest.raises(StoreError, match="corrupt"):
+            store.get_pending_open(pending.signal_id)
+        with pytest.raises(StoreError, match="corrupt"):
+            store.list_pending_opens()
+    finally:
+        store.close()
+
+
+def test_readonly_store_without_pending_opens_table_reports_none(tmp_path: Path) -> None:
+    path = tmp_path / "delivery.sqlite"
+    store = DeliveryStore(path)
+    store._conn.execute("DROP TABLE pending_opens")
+    store.close()
+
+    readonly = DeliveryStore(path, readonly=True)
+    try:
+        assert readonly.list_pending_opens() == []
+        assert readonly.get_pending_open("sig-1") is None
+    finally:
+        readonly.close()
