@@ -398,7 +398,7 @@ class DeliveryService:
                     realized_pnl=trade.pnl_at(exit_price),
                 )
                 self._store.put_pending_exit(pending)
-            self._validate_pending_exit(trade, pending)
+            self._validate_pending_exit(trade, pending, now_ms=now)
 
             self._risk.record_fill(
                 trade.signal_id,
@@ -427,11 +427,15 @@ class DeliveryService:
         self._risk.mark(prices, now_ms=now)
         return TickResult(closed=tuple(closed), still_open=tuple(self._store.open_trades()))
 
-    def _validate_pending_exit(self, trade: PaperTrade, pending: PendingExit) -> None:
+    def _validate_pending_exit(
+        self, trade: PaperTrade, pending: PendingExit, *, now_ms: int
+    ) -> None:
         if pending.signal_id != trade.signal_id:
             raise StoreError(f"pending exit signal {pending.signal_id} does not match the trade")
         if pending.closed_at_ms <= trade.opened_at_ms:
             raise StoreError(f"pending exit for {trade.signal_id} is not after the trade opened")
+        if pending.closed_at_ms > now_ms:
+            raise StoreError(f"pending exit for {trade.signal_id} is in the future")
         if pending.exit_reason == "stop":
             if pending.exit_price > trade.stop_price:
                 raise StoreError(f"pending stop exit for {trade.signal_id} is above the stop")

@@ -366,7 +366,8 @@ def _risk(
             detail=f"not checked: {detail}",
         )
     age_ms = now_ms - status.last_mark_ms
-    if status.trading_allowed and age_ms >= 0:
+    age_ok = age_ms >= 0 and (max_mark_age_ms is None or age_ms <= max_mark_age_ms)
+    if status.trading_allowed and age_ok:
         return PreflightCheck(
             name="risk",
             status=PASS,

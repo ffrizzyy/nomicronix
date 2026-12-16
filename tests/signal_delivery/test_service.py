@@ -804,3 +804,26 @@ def test_tick_fails_closed_on_an_inconsistent_pending_exit(
     trade = harness.delivery_store.get_trade(signal.signal_id)
     assert trade is not None and trade.is_open
     assert harness.risk.status().open_positions == 1
+
+
+def test_tick_fails_closed_on_a_future_dated_pending_exit(harness: Harness) -> None:
+    from nomicronix.signal_delivery.models import PendingExit, StoreError
+
+    signal = make_candidate()
+    harness.service.deliver(signal)
+    at_ms = signal.created_at_ms + 60_000
+    pending = PendingExit(
+        signal_id=signal.signal_id,
+        exit_price=Decimal("115"),
+        exit_reason="target",
+        closed_at_ms=at_ms + 1,
+        realized_pnl=Decimal("15"),
+    )
+    harness.delivery_store.put_pending_exit(pending)
+
+    with pytest.raises(StoreError, match="future"):
+        harness.service.tick({"BTC/USDT": Decimal("105")}, now_ms=at_ms)
+
+    trade = harness.delivery_store.get_trade(signal.signal_id)
+    assert trade is not None and trade.is_open
+    assert harness.risk.status().open_positions == 1
