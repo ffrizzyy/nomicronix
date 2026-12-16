@@ -387,32 +387,47 @@ def _recover_flatten_sells(
             position = next(
                 (p for p in risk.positions(now_ms=now) if p.signal_id == signal_id), None
             )
-            if position is not None and reduction > position.quantity:
-                raise ExchangeError(
-                    "recovered flatten sell filled more than the open position",
-                    code="overfilled",
-                )
-            _validate_order_quantity(order, expected_quantity, context="recovered flatten order")
+            fill: Fill | None = None
+            fill_key: str | None = None
             if filled > 0:
                 if order.average_price is None:
                     raise ExchangeError(
                         "recovered flatten sell reported a fill without an average price",
                         code="bad_fill",
                     )
+                fill = Fill(
+                    action=FillAction.CLOSE,
+                    symbol=symbol,
+                    quantity=filled,
+                    price=order.average_price,
+                    fee=quote_fee,
+                    filled_at_ms=now,
+                    base_fee=base_fee,
+                )
+                fill_key = f"flatten:{order.exchange_order_id}:{filled}"
+            if position is not None and reduction > position.quantity:
+                already_committed = False
+                if fill is not None and fill_key is not None:
+                    try:
+                        already_committed = risk.fill_recorded(fill_key, signal_id, fill)
+                    except ApprovalError as exc:
+                        raise ExchangeError(
+                            f"recovered flatten fill conflicts with risk: {exc}",
+                            code="risk_refused",
+                        ) from exc
+                if not already_committed:
+                    raise ExchangeError(
+                        "recovered flatten sell filled more than the open position",
+                        code="overfilled",
+                    )
+            _validate_order_quantity(order, expected_quantity, context="recovered flatten order")
+            if fill is not None and fill_key is not None:
                 try:
                     risk.record_fill(
                         signal_id,
-                        Fill(
-                            action=FillAction.CLOSE,
-                            symbol=symbol,
-                            quantity=filled,
-                            price=order.average_price,
-                            fee=quote_fee,
-                            filled_at_ms=now,
-                            base_fee=base_fee,
-                        ),
+                        fill,
                         now_ms=now,
-                        fill_key=f"flatten:{order.exchange_order_id}:{filled}",
+                        fill_key=fill_key,
                     )
                 except (ApprovalError, ValueError) as exc:
                     raise ExchangeError(

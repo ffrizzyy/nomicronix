@@ -1068,6 +1068,51 @@ def test_a_crash_after_the_risk_commit_replays_the_close_idempotently(
         harness.close()
 
 
+def test_a_crashed_partial_close_replays_after_the_risk_commit(monkeypatch) -> None:
+    harness, signal, _ = filled_harness()
+    try:
+        client_id = intent_id_for(f"flatten:{signal.signal_id}:0")
+        harness.adapter.queue(
+            client_id,
+            make_order(
+                client_order_id=client_id,
+                exchange_order_id="ex-partial-commit",
+                side="sell",
+                status=OrderStatus.CLOSED,
+                quantity="1",
+                filled_quantity="0.6",
+                average_price="100",
+                raw_status="FILLED",
+            ),
+        )
+        original = harness.risk.record_fill
+
+        def commit_then_crash(*args: object, **kwargs: object) -> object:
+            original(*args, **kwargs)  # type: ignore[arg-type]
+            raise RuntimeError("simulated crash after the risk commit")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(harness.risk, "record_fill", commit_then_crash)
+            with pytest.raises(RuntimeError, match="simulated crash"):
+                harness.service.flatten("FLATTEN NOW")
+
+        positions = harness.risk.positions()
+        assert len(positions) == 1
+        assert positions[0].quantity == Decimal("0.4")
+
+        flattened = harness.service.flatten("FLATTEN NOW")
+
+        assert flattened.errors == ()
+        assert [closed.filled_quantity for closed in flattened.closed] == [
+            Decimal("0.6"),
+            Decimal("0.4"),
+        ]
+        assert harness.risk.positions() == ()
+        assert _flatten_actions(harness, signal) == ["sell", "close", "sell", "close"]
+    finally:
+        harness.close()
+
+
 def test_a_crashed_partial_sell_is_closed_and_the_remainder_is_sold(monkeypatch) -> None:
     harness, signal, _ = filled_harness()
     try:

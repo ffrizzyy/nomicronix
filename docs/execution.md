@@ -100,8 +100,9 @@ validation failure journals a `recover` / `recover_cancel` error, leaves the
 attempt unresolved, skips that position with `recovery_failed`, and still lets
 the other positions close; the next run retries recovery. Close fills use the
 exchange order id in their durable fill key, so retrying `flatten` after a
-partial fill or a crash after the risk commit is idempotent rather than
-colliding with the first close. An exchange order whose side is not `sell`, or
+partial fill or a crash after the risk commit recognizes the committed fill and
+is idempotent rather than colliding with the first close or reporting a replay
+as overfilled. An exchange order whose side is not `sell`, or
 whose client id, symbol or fill values do not match the attempt, is rejected as
 `wrong_order` / `overfilled` / `bad_fill` and never reported as a close.
 

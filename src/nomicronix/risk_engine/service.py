@@ -277,6 +277,16 @@ class RiskService:
             return self._load(now)
         return state
 
+    def fill_recorded(self, fill_key: str, signal_id: str, fill: Fill) -> bool:
+        """Read-only check whether an exact fill was already committed."""
+        if not isinstance(fill_key, str) or not fill_key.strip():
+            raise ApprovalError("fill_key must not be empty")
+        if not isinstance(signal_id, str) or not signal_id.strip():
+            raise ApprovalError("signal_id must not be empty")
+        if not isinstance(fill, Fill):
+            raise ApprovalError("fill must be a Fill")
+        return self._store.verify_fill_key(fill_key, signal_id, fill)
+
     def expire_approval(self, signal_id: str, now_ms: int | None = None) -> None:
         """Void an approval's unfilled remainder after an order is canceled."""
         self._store.expire_approval(signal_id, self._now(now_ms))
