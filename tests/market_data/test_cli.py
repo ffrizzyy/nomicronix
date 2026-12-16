@@ -381,3 +381,50 @@ def test_verify_refill_adapter_setup_failure_returns_one(
     assert "error: could not create exchange adapter:" in captured.err
     assert "bad adapter configuration" in captured.err
     assert "Traceback" not in captured.err
+
+
+def test_database_error_returns_one_without_a_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = tmp_path / "market.sqlite"
+    db.mkdir()
+
+    assert main(verify_args(db)) == 1
+    err = capsys.readouterr().err
+    assert "error:" in err
+    assert "Traceback" not in err
+
+
+def test_backfill_runtime_error_returns_one_without_a_traceback(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import nomicronix.market_data.__main__ as market_main
+
+    def broken_backfill(*args: object, **kwargs: object) -> object:
+        raise AdapterError("exchange went away")
+
+    monkeypatch.setattr(market_main, "run_backfill", broken_backfill)
+
+    code = main(
+        [
+            "backfill",
+            "--exchange",
+            "fake",
+            "--symbols",
+            "BTC/USDT",
+            "--timeframes",
+            "1h",
+            "--since",
+            "2025-01-01",
+            "--db",
+            str(tmp_path / "market.sqlite"),
+        ],
+        adapter=FakeExchangeAdapter([]),
+        config=make_config(),
+    )
+    err = capsys.readouterr().err
+    assert code == 1
+    assert "exchange went away" in err
+    assert "Traceback" not in err

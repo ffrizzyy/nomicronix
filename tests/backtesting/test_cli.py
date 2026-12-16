@@ -277,3 +277,35 @@ def test_gap_in_data_returns_one(tmp_path: Path, capsys: pytest.CaptureFixture[s
 
     assert main(["run", *base_args(db), "--strategy", STRATEGY]) == 1
     assert "gaps" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("grid", ["bias=,", "bias=0,,1"])
+def test_empty_grid_item_returns_one(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], grid: str
+) -> None:
+    db = build_db(tmp_path / "market.sqlite")
+    assert (
+        main(
+            [
+                "walk-forward",
+                *base_args(db),
+                "--strategy",
+                BIAS_STRATEGY,
+                "--grid",
+                grid,
+            ]
+        )
+        == 1
+    )
+    assert "error:" in capsys.readouterr().err
+
+
+def test_database_error_returns_one_without_a_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = tmp_path / "market.sqlite"
+    db.mkdir()
+    assert main(["run", *base_args(db), "--strategy", STRATEGY]) == 1
+    err = capsys.readouterr().err
+    assert "error:" in err
+    assert "Traceback" not in err

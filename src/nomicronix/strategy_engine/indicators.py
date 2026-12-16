@@ -9,8 +9,8 @@ from nomicronix.market_data.models import Candle
 
 
 def _check_period(period: int) -> None:
-    if period < 1:
-        raise ValueError("period must be at least 1")
+    if isinstance(period, bool) or not isinstance(period, int) or period < 1:
+        raise ValueError("period must be a positive integer")
 
 
 def sma(values: Sequence[Decimal], period: int) -> Decimal | None:

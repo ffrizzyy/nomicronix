@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import sqlite3
 import sys
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
@@ -69,9 +70,9 @@ def _build_proposer(spec: str, params: Mapping[str, object]) -> SignalProposer:
     instance = candidate(**params)
     strategy_id = getattr(instance, "strategy_id", None)
     min_history = getattr(instance, "min_history", None)
-    if not isinstance(strategy_id, str) or not strategy_id:
+    if not isinstance(strategy_id, str) or not strategy_id.strip():
         raise TypeError(f"{spec} must expose a non-empty strategy_id")
-    if not isinstance(min_history, int) or min_history < 1:
+    if isinstance(min_history, bool) or not isinstance(min_history, int) or min_history < 1:
         raise TypeError(f"{spec} must expose a positive integer min_history")
     if not callable(getattr(instance, "propose", None)):
         raise TypeError(f"{spec} must expose propose(view)")
@@ -129,13 +130,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             ttl_ms=defaults.ttl_ms if args.ttl is None else parse_duration(args.ttl),
             max_signals=defaults.max_signals if args.max_signals is None else args.max_signals,
         )
-    except (ConfigError, OSError, ValueError) as exc:
+    except (ConfigError, OSError, ValueError, ArithmeticError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
     try:
         proposer = _build_proposer(args.strategy, params)
-    except (AttributeError, ImportError, TypeError, ValueError) as exc:
+    except (ArithmeticError, AttributeError, ImportError, TypeError, ValueError) as exc:
         print(f"strategy error: {exc}", file=sys.stderr)
         return 2
 
@@ -150,7 +151,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     except FileExistsError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 3
-    except (DataError, SignalLimitError, OSError, ValueError) as exc:
+    except (
+        DataError,
+        SignalLimitError,
+        OSError,
+        ValueError,
+        ArithmeticError,
+        sqlite3.Error,
+    ) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     finally:

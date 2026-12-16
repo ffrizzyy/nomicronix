@@ -163,7 +163,9 @@ def test_malformed_strategy_spec_returns_two(
     [
         ("NOT_A_CLASS", "is not a class"),
         ("NoStrategyId", "strategy_id"),
+        ("BlankStrategyId", "strategy_id"),
         ("BadMinHistory", "min_history"),
+        ("BoolMinHistory", "min_history"),
         ("NoPropose", "propose"),
     ],
 )
@@ -254,3 +256,23 @@ def test_float_param_for_an_integer_field_returns_two(
     ]
     assert main(args) == 2
     assert "strategy error:" in capsys.readouterr().err
+
+
+def test_arithmetic_error_in_proposer_init_returns_two(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = build_db(tmp_path / "market.sqlite")
+    spec = "tests.strategy_engine.fakes:ExplodingInit"
+    assert main(["scan", *base_args(db), "--strategy", spec]) == 2
+    assert "bad math" in capsys.readouterr().err
+
+
+def test_database_error_returns_one_without_a_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = tmp_path / "market.sqlite"
+    db.mkdir()
+    assert main(["scan", *base_args(db), "--strategy", FIXED]) == 1
+    err = capsys.readouterr().err
+    assert "error:" in err
+    assert "Traceback" not in err

@@ -2,6 +2,7 @@
 
 import argparse
 import logging
+import sqlite3
 import sys
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
@@ -89,13 +90,17 @@ def main(
     except (AdapterError, AttributeError, ImportError, TypeError, ValueError) as exc:
         print(f"error: could not create exchange adapter: {exc}", file=sys.stderr)
         return 1
-    if args.command == "backfill":
-        assert selected is not None
-        return _backfill(args, selected, config)
-    if args.command == "live":
-        assert selected is not None
-        return _live(args, selected, config, should_stop)
-    return _verify(args, selected, config)
+    try:
+        if args.command == "backfill":
+            assert selected is not None
+            return _backfill(args, selected, config)
+        if args.command == "live":
+            assert selected is not None
+            return _live(args, selected, config, should_stop)
+        return _verify(args, selected, config)
+    except (AdapterError, ArithmeticError, OSError, ValueError, sqlite3.Error) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
 
 
 def _backfill(args: argparse.Namespace, adapter: ExchangeAdapter, config: BackfillConfig) -> int:
@@ -139,7 +144,7 @@ def _live(
 def _verify(
     args: argparse.Namespace, adapter: ExchangeAdapter | None, config: BackfillConfig
 ) -> int:
-    refill_adapter = (adapter or _make_adapter(args)) if args.refill else None
+    refill_adapter = adapter if args.refill else None
     store = SqliteStore(args.db, adapter.name if adapter else args.exchange)
     all_ok = True
     try:

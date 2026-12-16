@@ -75,3 +75,17 @@ def test_channels_reject_bad_period() -> None:
         highest_high([candle(0, "10")], 0)
     with pytest.raises(ValueError):
         lowest_low([candle(0, "10")], 0)
+
+
+@pytest.mark.parametrize("period", [True, False, 1.5, "2"])
+def test_indicators_reject_non_integer_periods(period: object) -> None:
+    values = [Decimal("1"), Decimal("2")]
+    candles = [candle(0, "10"), candle(1, "11")]
+    with pytest.raises(ValueError):
+        sma(values, period)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        atr(candles, period)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        highest_high(candles, period)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        lowest_low(candles, period)  # type: ignore[arg-type]

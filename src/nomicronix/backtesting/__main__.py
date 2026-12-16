@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import sqlite3
 import sys
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
@@ -68,7 +69,10 @@ def _parse_grid(values: Sequence[str] | None) -> dict[str, tuple[object, ...]]:
             raise ValueError(f"expected KEY=VALUE1,VALUE2, got {value!r}")
         if key in grid:
             raise ValueError(f"duplicate grid key: {key}")
-        grid[key] = tuple(_parse_value(item) for item in raw.split(",") if item)
+        items = raw.split(",")
+        if any(not item for item in items):
+            raise ValueError(f"expected KEY=VALUE1,VALUE2, got {value!r}")
+        grid[key] = tuple(_parse_value(item) for item in items)
     return grid
 
 
@@ -199,7 +203,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     except FileExistsError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 3
-    except (DataError, WalkForwardError, OSError, ValueError, ArithmeticError) as exc:
+    except (
+        DataError,
+        WalkForwardError,
+        OSError,
+        ValueError,
+        ArithmeticError,
+        sqlite3.Error,
+    ) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     except (AttributeError, ImportError, StrategyError, TypeError) as exc:

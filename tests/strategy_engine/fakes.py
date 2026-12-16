@@ -197,9 +197,38 @@ class NoStrategyId:
 
 
 @dataclass
+class BlankStrategyId:
+    strategy_id: str = "   "
+    min_history: int = 1
+
+    def propose(self, view: CandleView) -> SignalIdea | None:
+        return None
+
+
+@dataclass
 class BadMinHistory:
     strategy_id: str = "bad-history"
     min_history: int = 0
+
+    def propose(self, view: CandleView) -> SignalIdea | None:
+        return None
+
+
+@dataclass
+class BoolMinHistory:
+    strategy_id: str = "bool-history"
+    min_history: int = True
+
+    def propose(self, view: CandleView) -> SignalIdea | None:
+        return None
+
+
+class ExplodingInit:
+    strategy_id = "exploding-init"
+    min_history = 1
+
+    def __init__(self) -> None:
+        raise ArithmeticError("bad math")
 
     def propose(self, view: CandleView) -> SignalIdea | None:
         return None
