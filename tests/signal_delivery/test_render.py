@@ -83,3 +83,17 @@ def test_invalid_notification_is_rejected(overrides: dict[str, object]) -> None:
 def test_notification_requires_reasons_when_rejected() -> None:
     with pytest.raises(ValueError, match="reason"):
         replace(make_notification(approved=False), reasons=())
+
+
+@pytest.mark.parametrize("payload", [[], "nope", None])
+def test_notification_payload_must_be_an_object(payload: object) -> None:
+    with pytest.raises(ValueError, match="object"):
+        notification_from_payload(payload)
+
+
+@pytest.mark.parametrize("approved", ["false", "true", 0, 1, None])
+def test_notification_approved_flag_must_be_boolean(approved: object) -> None:
+    payload = notification_payload(make_notification())
+    payload["approved"] = approved
+    with pytest.raises(ValueError, match="boolean"):
+        notification_from_payload(payload)

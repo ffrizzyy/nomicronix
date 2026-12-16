@@ -36,11 +36,16 @@ def notification_payload(notification: Notification) -> dict[str, Any]:
     }
 
 
-def notification_from_payload(payload: dict[str, Any]) -> Notification:
+def notification_from_payload(payload: object) -> Notification:
     """Rebuild a notification from an outbox row, validating it again."""
+    if not isinstance(payload, dict):
+        raise ValueError("notification payload must be an object")
     reasons = payload.get("reasons", [])
     if not isinstance(reasons, list):
         raise ValueError("notification reasons must be a list")
+    approved = payload["approved"]
+    if not isinstance(approved, bool):
+        raise ValueError("notification approved must be a boolean")
     return Notification(
         signal_id=str(payload["signal_id"]),
         strategy_id=str(payload["strategy_id"]),
@@ -54,7 +59,7 @@ def notification_from_payload(payload: dict[str, Any]) -> Notification:
         rationale=str(payload["rationale"]),
         created_at_ms=int(payload["created_at_ms"]),
         expires_at_ms=int(payload["expires_at_ms"]),
-        approved=bool(payload["approved"]),
+        approved=approved,
         approved_quantity=Decimal(str(payload["approved_quantity"])),
         approved_notional=Decimal(str(payload["approved_notional"])),
         risk_amount=Decimal(str(payload["risk_amount"])),
