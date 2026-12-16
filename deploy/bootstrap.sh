@@ -26,7 +26,7 @@ command -v systemctl >/dev/null || fail "systemd is required"
 
 log "installing base packages"
 apt-get update -qq
-DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ca-certificates curl git >/dev/null
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ca-certificates curl git sudo >/dev/null
 
 if ! command -v uv >/dev/null 2>&1; then
   log "installing uv"
