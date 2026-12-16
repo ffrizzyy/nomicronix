@@ -1,4 +1,5 @@
 import json
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -136,6 +137,31 @@ def test_invalid_proposal_returns_one(tmp_path, capsys) -> None:
     proposal = write_json(tmp_path / "proposal.json", {"signal_id": "incomplete"})
     assert main(["check", *base_args(tmp_path), "--proposal", proposal]) == 1
     assert "error:" in capsys.readouterr().err
+
+
+def test_a_malformed_proposal_does_not_persist_the_price_mark(tmp_path, capsys) -> None:
+    proposal = write_json(tmp_path / "proposal.json", {"signal_id": "incomplete"})
+    assert (
+        main(
+            [
+                "check",
+                *base_args(tmp_path),
+                "--proposal",
+                proposal,
+                "--price",
+                "BTC/USDT=100",
+            ]
+        )
+        == 1
+    )
+    assert "error:" in capsys.readouterr().err
+
+    db = sqlite3.connect(tmp_path / "risk.sqlite")
+    try:
+        row = db.execute("SELECT last_mark_ms FROM risk_state WHERE id = 1").fetchone()
+    finally:
+        db.close()
+    assert row is None
 
 
 def test_invalid_price_override_returns_one(tmp_path, capsys) -> None:

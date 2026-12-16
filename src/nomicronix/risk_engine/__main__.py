@@ -209,10 +209,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             _print(_status_payload(service.mark(prices, now)))
             return 0
         if args.handler == "check":
+            proposal, instrument = _proposal_from(_read_json(args.proposal))
             prices = _prices_from(args.price)
             if prices:
                 service.mark(prices, now)
-            proposal, instrument = _proposal_from(_read_json(args.proposal))
             decision = service.check(proposal, instrument, now)
             _print(_decision_payload(decision))
             return 0 if decision.approved else 2
