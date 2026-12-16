@@ -47,6 +47,30 @@ def stored_open_times(store: SqliteStore) -> list[int]:
     return [c.open_time_ms for c in store.get_candles("BTC/USDT", "1h", 0, t(10_000))]
 
 
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"limit": 0},
+        {"limit": -1},
+        {"limit": True},
+        {"limit": 1.5},
+        {"max_retries": -1},
+        {"max_retries": True},
+        {"max_retries": 1.5},
+        {"base_delay_s": -1},
+        {"base_delay_s": float("nan")},
+        {"base_delay_s": "1"},
+        {"max_delay_s": float("inf")},
+        {"max_delay_s": True},
+        {"sleep": None},
+        {"now_ms": 42},
+    ],
+)
+def test_backfill_config_rejects_invalid_values(kwargs: dict[str, object]) -> None:
+    with pytest.raises(ValueError):
+        BackfillConfig(**kwargs)  # type: ignore[arg-type]
+
+
 # --- core behaviour -------------------------------------------------------------------------
 
 

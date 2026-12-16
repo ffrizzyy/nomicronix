@@ -49,6 +49,25 @@ def hours_stored(store: SqliteStore, symbol: str = "BTC/USDT", timeframe: str = 
     return [(c.open_time_ms - START) // HOUR_MS for c in candles]
 
 
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"poll_delay_s": -1},
+        {"poll_delay_s": float("nan")},
+        {"poll_delay_s": float("inf")},
+        {"poll_delay_s": True},
+        {"poll_delay_s": "5"},
+        {"retry_interval_s": -1},
+        {"retry_interval_s": float("nan")},
+        {"backfill": None},
+        {"backfill": {}},
+    ],
+)
+def test_live_config_rejects_invalid_values(kwargs: dict[str, object]) -> None:
+    with pytest.raises(ValueError):
+        LiveConfig(**kwargs)  # type: ignore[arg-type]
+
+
 # --- update_series: one catch-up step -------------------------------------------------------
 
 

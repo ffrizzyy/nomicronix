@@ -1,6 +1,7 @@
 """Historical candle download: paginated, idempotent, retrying."""
 
 import logging
+import math
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -26,6 +27,31 @@ class BackfillConfig:
     max_delay_s: float = 60.0
     sleep: Callable[[float], None] = time.sleep
     now_ms: Callable[[], int] = utc_now_ms
+
+    def __post_init__(self) -> None:
+        if isinstance(self.limit, bool) or not isinstance(self.limit, int) or self.limit <= 0:
+            raise ValueError("limit must be a positive integer")
+        if (
+            isinstance(self.max_retries, bool)
+            or not isinstance(self.max_retries, int)
+            or self.max_retries < 0
+        ):
+            raise ValueError("max_retries must be a non-negative integer")
+        for name, value in (
+            ("base_delay_s", self.base_delay_s),
+            ("max_delay_s", self.max_delay_s),
+        ):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value < 0
+            ):
+                raise ValueError(f"{name} must be a finite non-negative number")
+        if not callable(self.sleep):
+            raise ValueError("sleep must be callable")
+        if not callable(self.now_ms):
+            raise ValueError("now_ms must be callable")
 
 
 DEFAULT_CONFIG = BackfillConfig()

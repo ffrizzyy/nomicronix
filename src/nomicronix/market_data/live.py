@@ -1,6 +1,7 @@
 """Keep the store current: poll shortly after each candle closes."""
 
 import logging
+import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from itertools import product
@@ -23,6 +24,21 @@ class LiveConfig:
     poll_delay_s: float = 5.0  # wait this long after a candle closes before asking for it
     retry_interval_s: float = 30.0  # when a series is behind, ask again after this long
     backfill: BackfillConfig = DEFAULT_CONFIG  # request size, retry policy, clock, sleep
+
+    def __post_init__(self) -> None:
+        for name, value in (
+            ("poll_delay_s", self.poll_delay_s),
+            ("retry_interval_s", self.retry_interval_s),
+        ):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value < 0
+            ):
+                raise ValueError(f"{name} must be a finite non-negative number")
+        if not isinstance(self.backfill, BackfillConfig):
+            raise ValueError("backfill must be a BackfillConfig")
 
 
 DEFAULT_LIVE_CONFIG = LiveConfig()
