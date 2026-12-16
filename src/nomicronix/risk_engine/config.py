@@ -26,6 +26,22 @@ def _decimal(section: dict[str, Any], key: str, default: Decimal) -> Decimal:
     return value
 
 
+def _int(section: dict[str, Any], key: str, default: int) -> int:
+    raw = section.get(key, default)
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise ConfigError(f"{key} must be an integer")
+    return raw
+
+
+def _symbols(section: dict[str, Any], default: frozenset[str]) -> frozenset[str]:
+    raw = section.get("allowed_symbols", sorted(default))
+    if not isinstance(raw, list) or not all(isinstance(symbol, str) for symbol in raw):
+        raise ConfigError("allowed_symbols must be a list of strings")
+    if any(not symbol.strip() for symbol in raw):
+        raise ConfigError("allowed_symbols must not contain empty symbols")
+    return frozenset(raw)
+
+
 def load_limits(path: str | Path | None = None) -> RiskLimits:
     config_path = DEFAULT_CONFIG_PATH if path is None else Path(path)
     if not config_path.exists():
@@ -48,8 +64,8 @@ def load_limits(path: str | Path | None = None) -> RiskLimits:
             risk_per_trade_pct=_decimal(section, "risk_per_trade_pct", default.risk_per_trade_pct),
             max_daily_loss_pct=_decimal(section, "max_daily_loss_pct", default.max_daily_loss_pct),
             max_drawdown_pct=_decimal(section, "max_drawdown_pct", default.max_drawdown_pct),
-            max_concurrent_positions=int(
-                section.get("max_concurrent_positions", default.max_concurrent_positions)
+            max_concurrent_positions=_int(
+                section, "max_concurrent_positions", default.max_concurrent_positions
             ),
             max_position_notional_pct=_decimal(
                 section, "max_position_notional_pct", default.max_position_notional_pct
@@ -60,11 +76,8 @@ def load_limits(path: str | Path | None = None) -> RiskLimits:
             max_open_risk_pct=_decimal(section, "max_open_risk_pct", default.max_open_risk_pct),
             min_reward_risk=_decimal(section, "min_reward_risk", default.min_reward_risk),
             min_notional_usdt=_decimal(section, "min_notional_usdt", default.min_notional_usdt),
-            max_signal_age_ms=int(section.get("max_signal_age_ms", default.max_signal_age_ms)),
-            allowed_symbols=frozenset(
-                str(symbol)
-                for symbol in section.get("allowed_symbols", sorted(default.allowed_symbols))
-            ),
+            max_signal_age_ms=_int(section, "max_signal_age_ms", default.max_signal_age_ms),
+            allowed_symbols=_symbols(section, default.allowed_symbols),
         )
     except (TypeError, ValueError) as exc:
         raise ConfigError(f"invalid risk config in {config_path}: {exc}") from exc

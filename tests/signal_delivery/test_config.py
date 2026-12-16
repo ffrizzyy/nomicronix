@@ -72,6 +72,8 @@ def test_missing_delivery_table_is_rejected(tmp_path: Path) -> None:
         '[delivery]\nsinks = "console"\n',
         '[delivery]\nsinks = ["console", 1]\n',
         '[delivery]\njsonl_path = "  "\n',
+        "[delivery]\njsonl_path = 123\n",
+        "[delivery]\njsonl_path = true\n",
         '[delivery]\nquantity_step = "0"\n',
         '[delivery]\nquantity_step = "-0.1"\n',
         '[delivery]\nmin_quantity = "-1"\n',

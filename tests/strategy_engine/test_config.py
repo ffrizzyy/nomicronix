@@ -57,8 +57,12 @@ def test_missing_scan_table_is_rejected(tmp_path: Path) -> None:
         '[scan]\nmin_confidence = "1.5"\n',
         '[scan]\nmin_confidence = "-0.1"\n',
         "[scan]\nttl_ms = 0\n",
+        "[scan]\nttl_ms = 1.5\n",
+        "[scan]\nttl_ms = true\n",
         "[scan]\nmin_history = 0\n",
+        "[scan]\nmin_history = true\n",
         "[scan]\nmax_signals = 0\n",
+        "[scan]\nmax_signals = 1.5\n",
         '[scan]\nttl_ms = "soon"\n',
     ],
 )

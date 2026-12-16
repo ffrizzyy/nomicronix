@@ -45,6 +45,13 @@ def _confidence(section: dict[str, Any], default: float) -> float:
     return float(Decimal(str(raw)))
 
 
+def _int(section: dict[str, Any], key: str, default: int) -> int:
+    raw = section.get(key, default)
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise ConfigError(f"{key} must be an integer")
+    return raw
+
+
 def load_scan_defaults(path: str | Path | None = None) -> ScanDefaults:
     config_path = DEFAULT_CONFIG_PATH if path is None else Path(path)
     if not config_path.exists():
@@ -65,9 +72,9 @@ def load_scan_defaults(path: str | Path | None = None) -> ScanDefaults:
     try:
         return ScanDefaults(
             min_confidence=_confidence(section, default.min_confidence),
-            ttl_ms=int(section.get("ttl_ms", default.ttl_ms)),
-            min_history=int(section.get("min_history", default.min_history)),
-            max_signals=int(section.get("max_signals", default.max_signals)),
+            ttl_ms=_int(section, "ttl_ms", default.ttl_ms),
+            min_history=_int(section, "min_history", default.min_history),
+            max_signals=_int(section, "max_signals", default.max_signals),
         )
     except (TypeError, ValueError, ArithmeticError) as exc:
         raise ConfigError(f"invalid strategy config in {config_path}: {exc}") from exc

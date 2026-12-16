@@ -106,3 +106,24 @@ def test_non_finite_or_malformed_decimals_are_reported(tmp_path, body: str) -> N
 def test_direct_limits_reject_non_finite_decimals(value: str) -> None:
     with pytest.raises(ValueError, match="finite"):
         RiskLimits(min_reward_risk=Decimal(value))
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "[risk]\nmax_concurrent_positions = 1.5\n",
+        "[risk]\nmax_concurrent_positions = true\n",
+        '[risk]\nmax_concurrent_positions = "2"\n',
+        "[risk]\nmax_signal_age_ms = 1.5\n",
+        "[risk]\nmax_signal_age_ms = true\n",
+        '[risk]\nmax_signal_age_ms = "60000"\n',
+        '[risk]\nallowed_symbols = "BTC/USDT"\n',
+        "[risk]\nallowed_symbols = [123]\n",
+        '[risk]\nallowed_symbols = [""]\n',
+    ],
+)
+def test_invalid_integer_and_symbol_types_are_reported(tmp_path, body: str) -> None:
+    path = tmp_path / "risk.toml"
+    path.write_text(body, encoding="utf-8")
+    with pytest.raises(ConfigError):
+        load_limits(path)

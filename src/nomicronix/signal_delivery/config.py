@@ -58,6 +58,13 @@ def _decimal(section: dict[str, Any], key: str, default: Decimal) -> Decimal:
     return Decimal(str(section.get(key, default)))
 
 
+def _str(section: dict[str, Any], key: str, default: str) -> str:
+    raw = section.get(key, default)
+    if not isinstance(raw, str):
+        raise ConfigError(f"{key} must be a string")
+    return raw
+
+
 def load_delivery_defaults(path: str | Path | None = None) -> DeliveryDefaults:
     config_path = DEFAULT_CONFIG_PATH if path is None else Path(path)
     if not config_path.exists():
@@ -78,7 +85,7 @@ def load_delivery_defaults(path: str | Path | None = None) -> DeliveryDefaults:
     try:
         return DeliveryDefaults(
             sinks=_sinks(section, default.sinks),
-            jsonl_path=str(section.get("jsonl_path", default.jsonl_path)),
+            jsonl_path=_str(section, "jsonl_path", default.jsonl_path),
             quantity_step=_decimal(section, "quantity_step", default.quantity_step),
             min_quantity=_decimal(section, "min_quantity", default.min_quantity),
             min_notional=_decimal(section, "min_notional", default.min_notional),
