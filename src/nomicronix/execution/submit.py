@@ -141,9 +141,10 @@ class Submitter:
     def _check_readiness(self, intent: OrderIntent, now_ms: int) -> None:
         """Fail closed unless the paper record meets the promotion criteria.
 
-        Readiness is a global promotion gate, not an order-level rule, so it is
-        checked once a live order is otherwise ready to be sent. It is skipped
-        only when the owner deliberately sets ``require_readiness = false``.
+        Readiness is a global promotion gate, checked before reconciliation or
+        any other private exchange read, so a failing gate never touches the
+        exchange. It is skipped only when the owner deliberately sets
+        ``require_readiness = false``.
         """
         if not self._config.require_readiness:
             return
@@ -220,6 +221,7 @@ class Submitter:
             self._reject(intent, now, "expired")
         if now - intent.created_at_ms > self._config.max_intent_age_ms:
             self._reject(intent, now, "stale_intent")
+        self._check_readiness(intent, now)
         if self._reconciler is None:
             raise ReconciliationError("submission requires a reconciliation")
         report = self._reconciler(now)
@@ -236,8 +238,6 @@ class Submitter:
             raise ReconciliationError("reconciliation is not clean; resolve it before submitting")
         if self._risk.has_open_position(intent.symbol, now_ms=now):
             self._refuse(intent, now, "duplicate_position")
-
-        self._check_readiness(intent, now)
 
         adapter = self._adapter
         ticker = adapter.fetch_ticker(intent.symbol)

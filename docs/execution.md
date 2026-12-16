@@ -289,16 +289,15 @@ usable filter, submission is refused and the intent stays awaiting approval.
 2. For an approval it fetches the public ticker, applies the expiry, staleness,
    stop/target and slippage guards, and writes the intent with the exact
    approved quantity.
-3. `submit` first checks readiness, then re-fetches the ticker, re-checks the
-   stop/target and slippage guards, validates the quantity and ask against the
-   exchange symbol filters, re-marks risk, reconciles, and sends a **spot market**
-   order whose client order id is a deterministic `nx-` plus a truncated SHA-256
-   digest of the signal id (at most 36 characters, the Binance limit). The
-   quantity reaches ccxt as an exact decimal string (never through `float`), so
-   no precision is lost between `Decimal` sizing and the order request.
-   Reconciliation runs before the duplicate-position gate, so a pending exchange
-   fill that closes an earlier order is applied to the risk book before the next
-   intent checks whether the symbol is already held.
+3. `submit` checks readiness before any private exchange read, then reconciles
+   before the duplicate-position gate so a pending exchange fill is applied to
+   the risk book first. It then re-fetches the ticker, re-checks the stop/target
+   and slippage guards, validates the quantity and ask against the exchange
+   symbol filters, re-marks risk and sends a **spot market** order whose client
+   order id is a deterministic `nx-` plus a truncated SHA-256 digest of the
+   signal id (at most 36 characters, the Binance limit). The quantity reaches
+   ccxt as an exact decimal string (never through `float`), so no precision is
+   lost between `Decimal` sizing and the order request.
 4. It polls until terminal or `order_timeout_ms`. A timeout leaves the intent
    `submitted`; `reconcile` then matches it by client id, checking open orders
    first and then querying the exchange by client order id, attaches the

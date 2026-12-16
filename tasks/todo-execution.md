@@ -52,6 +52,7 @@ allowlist. The three trades recorded before the fix stand; nothing was replayed.
 - [x] The owner approves stages 1 and 2, not stage 3 (2026-11-09)
 - [x] `submit` enforces readiness in-process via `require_readiness` and
   `--delivery-db`, failing closed if no checker is available
+- [x] Readiness is checked before reconciliation or any private exchange read
 
 **Verification:** `uv run python -m nomicronix.signal_delivery readiness --json`
 
