@@ -146,7 +146,7 @@ early return is an invalid proposal, because later arithmetic would be meaningle
 
 1. Kill switch engaged.
 2. Stale signal: `now_ms - created_at_ms > max_signal_age_ms`.
-3. Stale state: `now_ms - as_of_ms > max_signal_age_ms`.
+3. Stale or future state: `as_of_ms > now_ms`, or `now_ms - as_of_ms > max_signal_age_ms`.
 4. Symbol not in `allowed_symbols`.
 5. Instrument symbol mismatch.
 6. Invalid proposal: non-positive prices, buy stop not below entry, target not

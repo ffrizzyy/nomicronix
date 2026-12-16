@@ -154,6 +154,20 @@ def test_drawdown_check_persists_the_kill_switch(tmp_path) -> None:
         store2.close()
 
 
+def test_a_future_risk_mark_is_not_fresh(tmp_path) -> None:
+    store, service = make_service(str(tmp_path / "risk.sqlite"))
+    try:
+        state = PortfolioState.new(Decimal("1000"), NOW_MS + 1_000)
+        store.save_state(state, NOW_MS + 1_000)
+
+        status = service.status(now_ms=NOW_MS)
+
+        assert status.last_mark_ms == NOW_MS + 1_000
+        assert status.trading_allowed is False
+    finally:
+        store.close()
+
+
 def test_stale_state_rejects_a_check(tmp_path) -> None:
     store, service = make_service(str(tmp_path / "risk.sqlite"))
     try:

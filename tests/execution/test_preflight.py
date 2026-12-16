@@ -372,6 +372,23 @@ def test_a_stale_risk_mark_blocks() -> None:
     assert "risk mark is stale" in detail
 
 
+def test_a_future_risk_mark_blocks() -> None:
+    report = evaluate_preflight(
+        live_config(),
+        key_present=True,
+        key_hint="***1234",
+        adapter=FakeAdapter(permissions={"read"}),
+        readiness=ready_report(),
+        risk_status=ready_risk_status(trading_allowed=True, last_mark_ms=NOW_MS + 1_000),
+        now_ms=NOW_MS,
+    )
+
+    assert report.ready is False
+    assert check_status(report, "risk") == FAIL
+    detail = next(check.detail for check in report.checks if check.name == "risk")
+    assert "risk mark is in the future" in detail
+
+
 def test_a_risk_loss_limit_blocks() -> None:
     report = evaluate_preflight(
         live_config(),

@@ -127,10 +127,10 @@ These are the reason the module exists. Each is enforced, not documented away.
 12. **Preflight is read-only and fail-closed.** It reports switches, credentials,
     spot mode, permissions, IP restriction, clock skew, readiness and risk status
     in one run. Risk status and readiness are read through read-only database
-    connections and require `trading_allowed` (kill switch clear, fresh mark,
-    loss limits satisfied) and a complete paper ledger. A missing or
-    uninitialized risk or delivery database, or a stale mark, blocks READY and
-    is never created or written by preflight.
+    connections and require `trading_allowed` (kill switch clear, fresh mark that
+    is not in the future, loss limits satisfied) and a complete paper ledger. A
+    missing or uninitialized risk or delivery database, or a stale or future-dated
+    mark, blocks READY and is never created or written by preflight.
 
 ## Order flow
 

@@ -44,8 +44,8 @@ Every `submit` must pass all of these before the exchange is touched:
    `require_readiness = false`). A missing checker fails closed.
 8. The current best ask is strictly above the stop, below the target, and has
    not moved beyond `max_slippage_bps` from the signal entry.
-9. `RiskService.status().trading_allowed` is true (kill switch clear, fresh mark,
-   daily loss and drawdown inside limits).
+9. `RiskService.status().trading_allowed` is true (kill switch clear, fresh mark
+   that is not in the future, daily loss and drawdown inside limits).
 10. `reconcile` is clean: no unknown orders, missing orders, mismatched orders
     or unexplained positions.
 
@@ -365,7 +365,7 @@ The opt-in contract test reads a public ticker and cannot place an order.
   blocks preflight and startup; an exchange that omits the flag is a warning and
   stays a manual dashboard check. If the permission probe fails, the key is
   unverified and preflight blocks. It also reports the read-only risk and
-  readiness status, so an engaged kill switch, stale mark, loss-limit breach or
+  readiness status, so an engaged kill switch, stale or future-dated mark, loss-limit breach or
   missing delivery ledger blocks READY.
 - Stage 3 autonomy is out of scope.
 - Live trading is never risk-free. Nothing here is a profit guarantee.

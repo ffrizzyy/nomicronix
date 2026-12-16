@@ -50,7 +50,8 @@ class RiskService:
         now = self._now(now_ms)
         state = self._load(now)
         snapshot = state.snapshot(state.last_mark_ms)
-        fresh = now - state.last_mark_ms <= self._limits.max_signal_age_ms
+        age_ms = now - state.last_mark_ms
+        fresh = 0 <= age_ms <= self._limits.max_signal_age_ms
         allowed = (
             snapshot.kill_switch is None
             and fresh

@@ -318,7 +318,8 @@ def _risk(
             status=FAIL,
             detail=f"not checked: {detail}",
         )
-    if status.trading_allowed:
+    age_ms = now_ms - status.last_mark_ms
+    if status.trading_allowed and age_ms >= 0:
         return PreflightCheck(
             name="risk",
             status=PASS,
@@ -330,8 +331,9 @@ def _risk(
     reasons: list[str] = []
     if status.kill_switch is not None:
         reasons.append(f"kill switch engaged ({status.kill_switch.reason})")
-    age_ms = now_ms - status.last_mark_ms
-    if max_mark_age_ms is not None and age_ms > max_mark_age_ms:
+    if age_ms < 0:
+        reasons.append(f"risk mark is in the future ({-age_ms} ms ahead of the local clock)")
+    elif max_mark_age_ms is not None and age_ms > max_mark_age_ms:
         reasons.append(f"risk mark is stale ({age_ms} ms > {max_mark_age_ms} ms)")
     reasons.append(
         f"daily loss {status.daily_loss_pct}, drawdown {status.drawdown_pct}, "
