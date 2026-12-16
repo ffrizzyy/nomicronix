@@ -97,3 +97,39 @@ def test_notification_approved_flag_must_be_boolean(approved: object) -> None:
     payload["approved"] = approved
     with pytest.raises(ValueError, match="boolean"):
         notification_from_payload(payload)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("signal_id", 123),
+        ("strategy_id", None),
+        ("symbol", ["BTC/USDT"]),
+        ("timeframe", 1),
+        ("side", 1),
+        ("rationale", 42),
+        ("entry_price", 100),
+        ("stop_price", True),
+        ("entry_price", "NaN"),
+        ("approved_quantity", 1.0),
+        ("approved_notional", "Infinity"),
+        ("risk_amount", False),
+        ("reward_risk", "abc"),
+        ("created_at_ms", "1000"),
+        ("created_at_ms", True),
+        ("created_at_ms", 1000.5),
+        ("expires_at_ms", None),
+        ("confidence", "0.6"),
+        ("confidence", True),
+        ("confidence", float("nan")),
+        ("confidence", float("inf")),
+        ("reasons", [1]),
+        ("reasons", ["ok", None]),
+        ("reasons", "required"),
+    ],
+)
+def test_notification_payload_rejects_loosely_typed_fields(field: str, value: object) -> None:
+    payload = notification_payload(make_notification())
+    payload[field] = value
+    with pytest.raises(ValueError):
+        notification_from_payload(payload)

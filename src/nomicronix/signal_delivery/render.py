@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from decimal import Decimal
 from typing import Any
 
@@ -36,35 +37,73 @@ def notification_payload(notification: Notification) -> dict[str, Any]:
     }
 
 
+def _payload_text(payload: dict[str, Any], key: str) -> str:
+    value = payload[key]
+    if not isinstance(value, str):
+        raise ValueError(f"notification {key} must be a string")
+    return value
+
+
+def _payload_decimal(payload: dict[str, Any], key: str) -> Decimal:
+    raw = _payload_text(payload, key)
+    try:
+        value = Decimal(raw)
+    except ArithmeticError as exc:
+        raise ValueError(f"notification {key} must be a decimal string") from exc
+    if not value.is_finite():
+        raise ValueError(f"notification {key} must be finite")
+    return value
+
+
+def _payload_integer(payload: dict[str, Any], key: str) -> int:
+    value = payload[key]
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"notification {key} must be an integer")
+    return value
+
+
+def _payload_confidence(payload: dict[str, Any]) -> float:
+    raw = payload["confidence"]
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise ValueError("notification confidence must be a number")
+    try:
+        value = float(raw)
+    except OverflowError as exc:
+        raise ValueError("notification confidence must be finite") from exc
+    if not math.isfinite(value):
+        raise ValueError("notification confidence must be finite")
+    return value
+
+
 def notification_from_payload(payload: object) -> Notification:
     """Rebuild a notification from an outbox row, validating it again."""
     if not isinstance(payload, dict):
         raise ValueError("notification payload must be an object")
     reasons = payload.get("reasons", [])
-    if not isinstance(reasons, list):
-        raise ValueError("notification reasons must be a list")
+    if not isinstance(reasons, list) or not all(isinstance(reason, str) for reason in reasons):
+        raise ValueError("notification reasons must be a list of strings")
     approved = payload["approved"]
     if not isinstance(approved, bool):
         raise ValueError("notification approved must be a boolean")
     return Notification(
-        signal_id=str(payload["signal_id"]),
-        strategy_id=str(payload["strategy_id"]),
-        symbol=str(payload["symbol"]),
-        timeframe=str(payload["timeframe"]),
-        side=str(payload["side"]),
-        entry_price=Decimal(str(payload["entry_price"])),
-        stop_price=Decimal(str(payload["stop_price"])),
-        target_price=Decimal(str(payload["target_price"])),
-        confidence=float(payload["confidence"]),
-        rationale=str(payload["rationale"]),
-        created_at_ms=int(payload["created_at_ms"]),
-        expires_at_ms=int(payload["expires_at_ms"]),
+        signal_id=_payload_text(payload, "signal_id"),
+        strategy_id=_payload_text(payload, "strategy_id"),
+        symbol=_payload_text(payload, "symbol"),
+        timeframe=_payload_text(payload, "timeframe"),
+        side=_payload_text(payload, "side"),
+        entry_price=_payload_decimal(payload, "entry_price"),
+        stop_price=_payload_decimal(payload, "stop_price"),
+        target_price=_payload_decimal(payload, "target_price"),
+        confidence=_payload_confidence(payload),
+        rationale=_payload_text(payload, "rationale"),
+        created_at_ms=_payload_integer(payload, "created_at_ms"),
+        expires_at_ms=_payload_integer(payload, "expires_at_ms"),
         approved=approved,
-        approved_quantity=Decimal(str(payload["approved_quantity"])),
-        approved_notional=Decimal(str(payload["approved_notional"])),
-        risk_amount=Decimal(str(payload["risk_amount"])),
-        reward_risk=Decimal(str(payload["reward_risk"])),
-        reasons=tuple(str(reason) for reason in reasons),
+        approved_quantity=_payload_decimal(payload, "approved_quantity"),
+        approved_notional=_payload_decimal(payload, "approved_notional"),
+        risk_amount=_payload_decimal(payload, "risk_amount"),
+        reward_risk=_payload_decimal(payload, "reward_risk"),
+        reasons=tuple(reasons),
     )
 
 
