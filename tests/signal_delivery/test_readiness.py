@@ -256,8 +256,19 @@ def test_an_unresolved_pending_exit_breaks_ledger_integrity() -> None:
 def test_initial_cash_must_be_positive() -> None:
     store = DeliveryStore(":memory:")
     try:
-        with pytest.raises(ValueError, match="initial_cash"):
-            evaluate_readiness(store, PromotionCriteria(), initial_cash=Decimal("0"))
+        for cash in (Decimal("0"), Decimal("-1")):
+            with pytest.raises(ValueError, match="initial_cash"):
+                evaluate_readiness(store, PromotionCriteria(), initial_cash=cash)
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("cash", [Decimal("NaN"), Decimal("Infinity"), Decimal("-Infinity")])
+def test_initial_cash_must_be_finite(cash: Decimal) -> None:
+    store = DeliveryStore(":memory:")
+    try:
+        with pytest.raises(ValueError, match="finite"):
+            evaluate_readiness(store, PromotionCriteria(), initial_cash=cash)
     finally:
         store.close()
 

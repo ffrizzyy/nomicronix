@@ -107,8 +107,8 @@ def evaluate_readiness(
     *,
     initial_cash: Decimal = Decimal("1000"),
 ) -> ReadinessReport:
-    if initial_cash <= 0:
-        raise ValueError("initial_cash must be positive")
+    if not initial_cash.is_finite() or initial_cash <= 0:
+        raise ValueError("initial_cash must be finite and positive")
 
     closed = _closed_trades(store)
     totals: DeliveryTotals = store.delivery_totals()
