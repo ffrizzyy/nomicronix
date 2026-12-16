@@ -142,9 +142,21 @@ def intent_id_for(signal_id: str) -> str:
     return f"nx-{digest[:32]}"
 
 
+def _finite(name: str, value: Decimal) -> None:
+    if not value.is_finite():
+        raise ValueError(f"{name} must be finite, got {value}")
+
+
 def _positive(name: str, value: Decimal) -> None:
+    _finite(name, value)
     if value <= 0:
-        raise ValueError(f"{name} must be positive, got {value}")
+        raise ValueError(f"{name} must be finite and positive, got {value}")
+
+
+def _non_negative(name: str, value: Decimal) -> None:
+    _finite(name, value)
+    if value < 0:
+        raise ValueError(f"{name} must not be negative, got {value}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,8 +188,7 @@ class OrderIntent:
             raise ValueError("symbol must not be empty")
         if self.side != "buy":
             raise ValueError("execution supports buy intents only")
-        if self.quantity < 0:
-            raise ValueError("quantity must not be negative")
+        _non_negative("quantity", self.quantity)
         if self.quantity == 0 and self.state is not IntentState.REJECTED:
             raise ValueError("a submittable intent needs a positive quantity")
         _positive("entry_price", self.entry_price)
@@ -185,14 +196,16 @@ class OrderIntent:
         _positive("target_price", self.target_price)
         if not self.stop_price < self.entry_price < self.target_price:
             raise ValueError("intent requires stop < entry < target")
-        if self.approved_notional < 0:
-            raise ValueError("approved_notional must not be negative")
+        _non_negative("approved_notional", self.approved_notional)
         if self.created_at_ms <= 0:
             raise ValueError("created_at_ms must be positive")
         if self.expires_at_ms <= self.created_at_ms:
             raise ValueError("expires_at_ms must be after created_at_ms")
+        _finite("filled_quantity", self.filled_quantity)
         if not Decimal(0) <= self.filled_quantity <= self.quantity:
             raise ValueError("filled_quantity must be inside [0, quantity]")
+        if self.average_fill_price is not None:
+            _finite("average_fill_price", self.average_fill_price)
         if self.filled_quantity > 0:
             if self.average_fill_price is None or self.average_fill_price <= 0:
                 raise ValueError("a filled intent needs a positive average fill price")
@@ -324,15 +337,17 @@ class ExchangeOrder:
         if not self.symbol.strip():
             raise ValueError("symbol must not be empty")
         _positive("quantity", self.quantity)
+        _finite("filled_quantity", self.filled_quantity)
         if not Decimal(0) <= self.filled_quantity <= self.quantity:
             raise ValueError("filled_quantity must be inside [0, quantity]")
+        if self.average_price is not None:
+            _finite("average_price", self.average_price)
         if self.filled_quantity > 0:
             if self.average_price is None or self.average_price <= 0:
                 raise ValueError("a filled order needs a positive average price")
         elif self.average_price is not None:
             raise ValueError("an unfilled order must not carry an average price")
-        if self.fee < 0:
-            raise ValueError("fee must not be negative")
+        _non_negative("fee", self.fee)
         if self.fee_currency is not None and not self.fee_currency.strip():
             raise ValueError("fee_currency must not be empty")
         if self.updated_at_ms <= 0:
@@ -391,10 +406,10 @@ class FillReport:
     complete: bool
 
     def __post_init__(self) -> None:
-        if self.filled_quantity < 0:
-            raise ValueError("filled_quantity must not be negative")
-        if self.fee < 0:
-            raise ValueError("fee must not be negative")
+        _non_negative("filled_quantity", self.filled_quantity)
+        _non_negative("fee", self.fee)
+        if self.average_price is not None:
+            _finite("average_price", self.average_price)
         if self.filled_quantity > 0:
             if self.average_price is None or self.average_price <= 0:
                 raise ValueError("a filled report needs a positive average price")

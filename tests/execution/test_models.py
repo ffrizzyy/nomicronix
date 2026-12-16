@@ -26,16 +26,24 @@ from tests.execution.fakes import NOW_MS, make_intent, make_order
         ("side", "sell"),
         ("quantity", Decimal("-1")),
         ("quantity", Decimal("0")),
+        ("quantity", Decimal("NaN")),
+        ("quantity", Decimal("Infinity")),
         ("entry_price", Decimal("0")),
+        ("entry_price", Decimal("NaN")),
         ("stop_price", Decimal("0")),
+        ("stop_price", Decimal("-Infinity")),
         ("target_price", Decimal("0")),
+        ("target_price", Decimal("NaN")),
         ("stop_price", Decimal("100")),
         ("target_price", Decimal("100")),
         ("approved_notional", Decimal("-1")),
+        ("approved_notional", Decimal("NaN")),
+        ("approved_notional", Decimal("Infinity")),
         ("created_at_ms", 0),
         ("expires_at_ms", NOW_MS),
         ("filled_quantity", Decimal("2")),
         ("filled_quantity", Decimal("1")),
+        ("filled_quantity", Decimal("NaN")),
     ],
 )
 def test_invalid_intents_are_refused(field: str, value: object) -> None:
@@ -77,9 +85,14 @@ def test_intent_id_is_a_valid_deterministic_client_order_id() -> None:
         ("exchange_order_id", ""),
         ("symbol", ""),
         ("quantity", Decimal("0")),
+        ("quantity", Decimal("NaN")),
         ("filled_quantity", Decimal("2")),
+        ("filled_quantity", Decimal("NaN")),
         ("average_price", None),
+        ("average_price", Decimal("NaN")),
         ("fee", Decimal("-1")),
+        ("fee", Decimal("NaN")),
+        ("fee", Decimal("Infinity")),
         ("updated_at_ms", 0),
     ],
 )
@@ -101,6 +114,9 @@ def test_an_unfilled_order_must_not_carry_an_average_price() -> None:
         ("1", "0", "1"),
         ("1", "1", "0"),
         ("2", "1", "1"),
+        ("NaN", "1", "1"),
+        ("1", "Infinity", "1"),
+        ("1", "1", "NaN"),
     ],
 )
 def test_invalid_tickers_are_refused(bid: str, ask: str, last: str) -> None:
@@ -124,8 +140,13 @@ def test_an_empty_ticker_symbol_is_refused() -> None:
     [
         ("-1", None, "0"),
         ("1", None, "0"),
+        ("NaN", None, "0"),
+        ("Infinity", None, "0"),
         ("0", "100", "0"),
+        ("1", "NaN", "0"),
+        ("1", "Infinity", "0"),
         ("1", "100", "-1"),
+        ("0", None, "NaN"),
     ],
 )
 def test_invalid_fill_reports_are_refused(filled: str, average: str | None, fee: str) -> None:
