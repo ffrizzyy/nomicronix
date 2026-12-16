@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import time
 from decimal import Decimal
 from pathlib import Path
@@ -376,6 +377,21 @@ def test_a_broken_config_exits_one(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     code = cli.main(["status", *storage(tmp_path), "--config", str(broken)])
     assert code == 1
     assert "spot only" in capsys.readouterr().err
+
+
+def test_a_missing_ccxt_dependency_exits_cleanly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    config = write_config(tmp_path)
+    monkeypatch.setitem(sys.modules, "ccxt", None)
+
+    code = cli.main(["status", *storage(tmp_path), "--config", str(config)])
+
+    assert code == 3
+    err = capsys.readouterr().err
+    assert "execution error:" in err
+    assert "ccxt" in err
+    assert "Traceback" not in err
 
 
 def test_shadow_reports_a_rejected_signal_and_exits_zero(

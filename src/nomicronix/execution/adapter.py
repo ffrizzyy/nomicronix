@@ -598,7 +598,13 @@ def make_adapter(
     Only `preflight` uses this, so it can report one failed check instead of
     aborting on the first. Every order path goes through `build_adapter`.
     """
-    import ccxt
+    try:
+        import ccxt
+    except ImportError as exc:
+        raise ExchangeError(
+            "the ccxt exchange library is not installed",
+            code="adapter_unavailable",
+        ) from exc
 
     options: dict[str, Any] = {
         "enableRateLimit": True,
@@ -613,7 +619,14 @@ def make_adapter(
     exchange_class = getattr(ccxt, config.exchange, None)
     if exchange_class is None:
         raise ExchangeError(f"ccxt has no exchange {config.exchange!r}", code="unknown_exchange")
-    return CcxtAdapter(config.exchange, client=exchange_class(options))
+    try:
+        client = exchange_class(options)
+    except Exception as exc:
+        raise ExchangeError(
+            f"could not initialize exchange {config.exchange!r}: {_redact(str(exc))}",
+            code="adapter_unavailable",
+        ) from exc
+    return CcxtAdapter(config.exchange, client=client)
 
 
 def build_adapter(config: ExecutionConfig, *, require_private: bool) -> CcxtAdapter:

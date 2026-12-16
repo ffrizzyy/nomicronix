@@ -962,6 +962,31 @@ def test_make_adapter_puts_the_secret_where_ccxt_reads_it() -> None:
     assert exchange._client.secret == "shh"
 
 
+def test_make_adapter_reports_a_missing_ccxt_dependency(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(sys.modules, "ccxt", None)
+    with pytest.raises(ExchangeError) as caught:
+        make_adapter(ExecutionConfig())
+    assert caught.value.code == "adapter_unavailable"
+
+
+def test_make_adapter_wraps_constructor_errors_without_leaking_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def factory(options: dict[str, object]) -> FakeClient:
+        raise RuntimeError("init failed apiKey=abcd1234&secret=shh")
+
+    monkeypatch.setattr(ccxt, "binance", factory, raising=False)
+    with pytest.raises(ExchangeError) as caught:
+        make_adapter(ExecutionConfig(), ("abcd1234", "shh"))
+    assert caught.value.code == "adapter_unavailable"
+    message = str(caught.value)
+    assert "abcd1234" not in message
+    assert "shh" not in message
+    assert "***" in message
+
+
 def test_build_adapter_returns_a_spot_adapter(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("NOMICRONIX_BINANCE_API_KEY", "abcd1234")
     monkeypatch.setenv("NOMICRONIX_BINANCE_API_SECRET", "shh")

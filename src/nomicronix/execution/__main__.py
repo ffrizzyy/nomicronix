@@ -153,22 +153,24 @@ def _stack(args: argparse.Namespace, *, private: bool) -> Iterator[ExecutionServ
         )
     adapter = build_adapter(config, require_private=private)
     risk_store = RiskStateStore(args.risk_db)
-    store = ExecutionStore(args.execution_db)
     try:
-        risk = RiskService(
-            risk_store,
-            load_limits(args.risk_config),
-            initial_cash=Decimal(args.cash),
-        )
-        yield ExecutionService(
-            risk,
-            store,
-            adapter,
-            config,
-            readiness=_readiness_checker(args),
-        )
+        store = ExecutionStore(args.execution_db)
+        try:
+            risk = RiskService(
+                risk_store,
+                load_limits(args.risk_config),
+                initial_cash=Decimal(args.cash),
+            )
+            yield ExecutionService(
+                risk,
+                store,
+                adapter,
+                config,
+                readiness=_readiness_checker(args),
+            )
+        finally:
+            store.close()
     finally:
-        store.close()
         risk_store.close()
 
 
@@ -483,6 +485,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (
         RiskConfigError,
         RiskStoreError,
+        ImportError,
         ValueError,
         OSError,
         sqlite3.Error,
