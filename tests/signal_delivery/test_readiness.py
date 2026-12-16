@@ -273,15 +273,32 @@ def test_initial_cash_must_be_finite(cash: Decimal) -> None:
         store.close()
 
 
+@pytest.mark.parametrize("cash", ["1000", 1000, True])
+def test_initial_cash_must_be_a_decimal(cash: object) -> None:
+    store = DeliveryStore(":memory:")
+    try:
+        with pytest.raises(ValueError, match="initial_cash"):
+            evaluate_readiness(store, PromotionCriteria(), initial_cash=cash)  # type: ignore[arg-type]
+    finally:
+        store.close()
+
+
 @pytest.mark.parametrize(
     ("kwargs", "message"),
     [
         ({"min_closed_trades": 0}, "min_closed_trades"),
+        ({"min_closed_trades": True}, "min_closed_trades"),
+        ({"min_closed_trades": "30"}, "min_closed_trades"),
         ({"min_days": -1}, "min_days"),
+        ({"min_days": False}, "min_days"),
         ({"assumed_round_trip_cost_pct": Decimal("-0.1")}, "assumed_round_trip"),
         ({"assumed_round_trip_cost_pct": Decimal("0.1")}, "assumed_round_trip"),
+        ({"assumed_round_trip_cost_pct": "0.001"}, "assumed_round_trip"),
+        ({"assumed_round_trip_cost_pct": Decimal("NaN")}, "assumed_round_trip"),
         ({"max_paper_drawdown_pct": Decimal("0")}, "max_paper_drawdown"),
         ({"max_paper_drawdown_pct": Decimal("1")}, "max_paper_drawdown"),
+        ({"max_paper_drawdown_pct": "0.05"}, "max_paper_drawdown"),
+        ({"max_paper_drawdown_pct": Decimal("Infinity")}, "max_paper_drawdown"),
     ],
 )
 def test_criteria_validation(kwargs: dict[str, object], message: str) -> None:

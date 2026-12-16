@@ -23,6 +23,18 @@ class PromotionCriteria:
     max_paper_drawdown_pct: Decimal = Decimal("0.05")
 
     def __post_init__(self) -> None:
+        if isinstance(self.min_closed_trades, bool) or not isinstance(self.min_closed_trades, int):
+            raise ValueError("min_closed_trades must be an integer")
+        if isinstance(self.min_days, bool) or not isinstance(self.min_days, int):
+            raise ValueError("min_days must be an integer")
+        if not isinstance(self.assumed_round_trip_cost_pct, Decimal) or not (
+            self.assumed_round_trip_cost_pct.is_finite()
+        ):
+            raise ValueError("assumed_round_trip_cost_pct must be a finite Decimal")
+        if not isinstance(self.max_paper_drawdown_pct, Decimal) or not (
+            self.max_paper_drawdown_pct.is_finite()
+        ):
+            raise ValueError("max_paper_drawdown_pct must be a finite Decimal")
         if self.min_closed_trades < 1:
             raise ValueError("min_closed_trades must be at least 1")
         if self.min_days < 0:
@@ -107,6 +119,8 @@ def evaluate_readiness(
     *,
     initial_cash: Decimal = Decimal("1000"),
 ) -> ReadinessReport:
+    if not isinstance(initial_cash, Decimal):
+        raise ValueError("initial_cash must be a Decimal")
     if not initial_cash.is_finite() or initial_cash <= 0:
         raise ValueError("initial_cash must be finite and positive")
 
