@@ -159,3 +159,54 @@ def test_history_view_supports_negative_index_and_slice() -> None:
 def test_history_view_rejects_invalid_end() -> None:
     with pytest.raises(ValueError):
         HistoryView(make_candles(2), 3)
+
+
+def test_history_view_snapshots_the_visible_prefix_only() -> None:
+    candles = make_candles(4)
+    original = tuple(candles[:2])
+    view = HistoryView(candles, 2)
+
+    candles[1] = make_candles(1, start_price="200")[0]
+    candles.append(make_candles(1, start_price="300")[0])
+
+    assert tuple(view) == original
+    assert len(view) == 2
+    with pytest.raises(IndexError):
+        _ = view[2]
+
+
+def test_engine_ignores_candles_at_or_after_the_end_bound() -> None:
+    candles = make_candles(12)
+    strategy = ScriptedStrategy(
+        {
+            0: Signal(
+                Action.ENTER_LONG,
+                stop_price=Decimal("1"),
+                target_price=Decimal("1000"),
+            )
+        }
+    )
+    config = make_config(
+        start_ms=JAN_1_2025_MS,
+        end_ms=JAN_1_2025_MS + 10 * HOUR_MS,
+    )
+
+    result = run_backtest_on_candles(candles, strategy, config)
+
+    assert strategy.seen_times == [candle.open_time_ms for candle in candles[:10]]
+    assert result.first_candle_ms == candles[0].open_time_ms
+    assert result.last_candle_ms == candles[9].open_time_ms
+    assert result.candle_count == 10
+    assert result.equity_curve[-1].time_ms == candles[9].open_time_ms
+    assert result.trades[0].exit_reason is ExitReason.END_OF_DATA
+    assert result.trades[0].exit_time_ms == candles[9].open_time_ms
+
+
+def test_engine_rejects_a_range_with_no_in_window_candles() -> None:
+    candles = make_candles(5)
+    config = make_config(
+        start_ms=JAN_1_2025_MS + 10 * HOUR_MS,
+        end_ms=JAN_1_2025_MS + 12 * HOUR_MS,
+    )
+    with pytest.raises(ValueError, match="no candles inside"):
+        run_backtest_on_candles(candles, EntryOnce(), config)

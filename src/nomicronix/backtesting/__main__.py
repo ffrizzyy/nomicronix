@@ -23,6 +23,10 @@ from nomicronix.backtesting.walk_forward import WalkForwardError, run_walk_forwa
 from nomicronix.market_data.store import SqliteStore
 
 
+class StrategyError(Exception):
+    """A strategy failed to construct or satisfy the strategy contract."""
+
+
 def parse_date(value: str) -> int:
     parsed = datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=UTC)
     return int(parsed.timestamp() * 1000)
@@ -81,7 +85,10 @@ def _load_strategy(spec: str) -> type[Strategy]:
 
 def _factory(strategy_class: type[Strategy]) -> StrategyFactory:
     def build(params: Mapping[str, object]) -> Strategy:
-        return strategy_class(**params)
+        try:
+            return strategy_class(**params)
+        except (AttributeError, ImportError, TypeError, ValueError, ArithmeticError) as exc:
+            raise StrategyError(str(exc)) from exc
 
     return build
 
@@ -172,7 +179,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.handler == "run":
             result: BacktestResult | WalkForwardResult = run_backtest(
                 store,
-                strategy_class(**_parse_params(args.param)),
+                factory(_parse_params(args.param)),
                 config,
             )
         else:
@@ -192,10 +199,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     except FileExistsError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 3
-    except (DataError, WalkForwardError, OSError, ValueError) as exc:
+    except (DataError, WalkForwardError, OSError, ValueError, ArithmeticError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    except (AttributeError, ImportError, TypeError) as exc:
+    except (AttributeError, ImportError, StrategyError, TypeError) as exc:
         print(f"strategy error: {exc}", file=sys.stderr)
         return 2
     finally:

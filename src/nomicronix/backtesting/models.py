@@ -104,6 +104,16 @@ class BacktestConfig:
             raise ValueError("symbol must not be empty")
         if self.start_ms >= self.end_ms:
             raise ValueError("start_ms must be before end_ms")
+        for name, value in (
+            ("initial_cash", self.initial_cash),
+            ("fee_bps", self.fee_bps),
+            ("slippage_bps", self.slippage_bps),
+            ("position_fraction", self.position_fraction),
+            ("min_notional", self.min_notional),
+            ("quantity_step", self.quantity_step),
+        ):
+            if not value.is_finite():
+                raise ValueError(f"{name} must be finite")
         if self.initial_cash <= 0:
             raise ValueError("initial_cash must be positive")
         if self.fee_bps < 0 or self.slippage_bps < 0:

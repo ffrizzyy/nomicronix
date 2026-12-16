@@ -2,6 +2,7 @@ from decimal import Decimal
 
 import pytest
 
+from nomicronix.strategy_engine.data import DataGapError
 from nomicronix.strategy_engine.engine import (
     ScanError,
     SignalLimitError,
@@ -129,6 +130,15 @@ def test_unsorted_candles_are_rejected() -> None:
     shuffled = [candles[0], candles[2], candles[1]]
     with pytest.raises(ValueError, match="strictly ascending"):
         scan_candles(shuffled, FixedProposer(), make_config())
+
+
+def test_candles_with_a_gap_are_rejected() -> None:
+    candles = make_candles(6)
+    del candles[2]
+    with pytest.raises(DataGapError) as caught:
+        scan_candles(candles, FixedProposer(), make_config())
+    missing = JAN_1_2025_MS + 2 * HOUR_MS
+    assert caught.value.gaps == ((missing, missing),)
 
 
 def test_symbol_mismatch_is_rejected() -> None:

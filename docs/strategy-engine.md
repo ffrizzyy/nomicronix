@@ -18,8 +18,10 @@ candles.
   an indicator snapshot. No identity and no timestamps.
 - **`SignalCandidate`:** a validated idea with a deterministic id, strategy id,
   symbol, timeframe, `side = buy`, candle-close timestamps and expiry.
-- **`CandleView`:** a read-only `Sequence[Candle]` whose last element is the
-  decision candle. It physically cannot expose a later candle.
+- **`CandleView`:** a read-only snapshot of the visible candle prefix, whose last
+  element is the decision candle. Only that prefix is copied into an immutable
+  tuple, so later candles are unreachable and source-list mutation cannot change
+  the view.
 - **`ScanConfig`:** requested range, warm-up, confidence floor, signal TTL and a
   hard signal cap.
 - **`SignalBatch`:** config, data metadata, signals and warnings.
@@ -172,9 +174,10 @@ a candidate; `risk-engine` remains the decider.
 - A scan may read candles before `start_ms` for warm-up, but signals are emitted
   only for candles with `start_ms <= open_time_ms < end_ms`.
 - Candles must be strictly ascending and de-duplicated.
-- Gaps inside `[start_ms, end_ms)` raise `DataGapError` with the missing ranges.
-  The warm-up prefix is best-effort, because an exchange may not have listed the
-  symbol early enough.
+- Any gap in the sequence supplied to `scan_candles` (including the sequence
+  loaded by `scan`) raises `DataGapError` with the missing ranges. The warm-up
+  prefix may be shorter when the exchange has not listed the symbol early
+  enough; that is not an internal gap.
 - A range with fewer than `min_history` candles raises `InsufficientDataError`.
 - `created_at_ms` is the decision candle's close, never the wall clock, so reruns
   are reproducible.
@@ -185,7 +188,7 @@ a candidate; `risk-engine` remains the decider.
 
 A `SignalIdea` is rejected with a stable warning when:
 
-- entry, stop or target is non-positive;
+- entry, stop or target is non-finite or non-positive;
 - `stop >= entry` or `target <= entry`;
 - confidence is outside `[0, 1]`;
 - the rationale is empty;
@@ -266,8 +269,9 @@ confidence outside `[0, 1]` and non-positive counts are rejected.
 
 ## Guarantees
 
-- **Causal.** `CandleView` slices at the decision index; a spy test proves no
-  later candle is reachable.
+- **Causal.** `CandleView` copies only the visible prefix into an immutable
+  tuple at the decision index; a spy test proves no later candle is reachable
+  and source-list mutation cannot affect the view.
 - **Proposal only.** The module cannot size, approve or place anything.
 - **Deterministic.** Same candles, strategy and config produce identical ids,
   ordering and bytes.

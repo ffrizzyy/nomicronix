@@ -5,9 +5,10 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from nomicronix.market_data.models import Candle, Timeframe
-from nomicronix.market_data.store import MarketDataStore
+from nomicronix.market_data.store import MarketDataStore, find_gaps
 from nomicronix.strategy_engine.data import (
     DataError,
+    DataGapError,
     InsufficientDataError,
     load_candles,
 )
@@ -67,6 +68,12 @@ def _validate_candles(candles: Sequence[Candle], config: ScanConfig) -> None:
     for previous, current in zip(candles, candles[1:], strict=False):
         if current.open_time_ms <= previous.open_time_ms:
             raise DataError("candles must be strictly ascending and de-duplicated")
+    gaps = find_gaps(
+        [candle.open_time_ms for candle in candles],
+        Timeframe(config.timeframe).ms,
+    )
+    if gaps:
+        raise DataGapError(list(gaps))
     for candle in candles:
         if candle.symbol != config.symbol or candle.timeframe != config.timeframe:
             raise ScanError(

@@ -54,6 +54,14 @@ window and skipped candles, `backfill` will not go back for them. Run `verify` t
 and `verify --refill` to try once. Gaps the exchange cannot supply stay reported, and exit
 code 1 tells scripts the series is not clean.
 
+**`verify` scope and adapter errors.** `verify` reports the count and first/last candle
+only for the checked range (`--since`, or the earliest stored candle, through the latest).
+After `--refill` those bounds are recomputed from what is actually stored. If a command
+that needs the exchange (`backfill`, `live`, `verify --refill`) cannot create the adapter
+because `ccxt` is missing, the exchange is unknown or `--api-url` is invalid, it prints
+`error: could not create exchange adapter: ...` and exits 1 without a traceback. `verify`
+without `--refill` never builds an adapter.
+
 **Retries.** Rate-limit and network errors are retried with exponential backoff
 (1s, 2s, 4s, ... capped at 60s, 5 retries). Other exchange errors, such as an unknown
 symbol, are not retried and fail only that series.

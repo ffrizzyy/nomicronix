@@ -12,6 +12,7 @@ Plan: `tasks/plan-strategy-engine.md` · Spec: `SPEC-strategy-engine.md`
 **Acceptance criteria:**
 - [x] Stops below entry and targets above entry are enforced
 - [x] Confidence outside `[0, 1]` and empty rationale are rejected
+- [x] Non-finite prices are rejected with `ProposalError`
 - [x] `created_at_ms` is the candle close, not the wall clock
 - [x] Money fields use `Decimal`; confidence is `float`
 
@@ -53,6 +54,7 @@ reward/risk targets and fresh-event detection.
 - [x] Donchian fires only on a fresh breakout
 - [x] Zero ATR or bad geometry returns `None`
 - [x] Invalid constructor params fail loudly
+- [x] Non-finite numeric constructor params are rejected
 
 **Verification:** `uv run pytest tests/strategy_engine/test_proposers.py`
 
@@ -68,6 +70,8 @@ cooldown-free fresh signals and the max-signal cap.
 
 **Acceptance criteria:**
 - [x] `CandleView` never exposes a later candle (spy test)
+- [x] `CandleView` snapshots the visible prefix only
+- [x] Supplied candles with an internal gap raise `DataGapError`
 - [x] Signals are emitted only inside `[start_ms, end_ms)`
 - [x] Low-confidence and invalid ideas appear in `warnings`
 - [x] Exceeding `max_signals` is an error, not truncation

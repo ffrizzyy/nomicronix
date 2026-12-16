@@ -228,6 +228,45 @@ def test_bad_param_returns_one(tmp_path: Path, capsys: pytest.CaptureFixture[str
     assert "error:" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("flag", "value", "message"),
+    [
+        ("--cash", "NaN", "finite"),
+        ("--fee-bps", "abc", "error:"),
+    ],
+)
+def test_bad_decimal_config_returns_one(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    flag: str,
+    value: str,
+    message: str,
+) -> None:
+    db = build_db(tmp_path / "market.sqlite")
+    assert main(["run", *base_args(db), "--strategy", STRATEGY, flag, value]) == 1
+    assert message in capsys.readouterr().err
+
+
+def test_strategy_constructor_value_error_returns_two(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = build_db(tmp_path / "market.sqlite")
+    assert (
+        main(
+            [
+                "run",
+                *base_args(db),
+                "--strategy",
+                "tests.backtesting.fakes:RejectingInit",
+            ]
+        )
+        == 2
+    )
+    err = capsys.readouterr().err
+    assert "strategy error:" in err
+    assert "bad strategy config" in err
+
+
 def test_gap_in_data_returns_one(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     db = tmp_path / "market.sqlite"
     candles = make_candles(48, start_ms=JAN_1_2025_MS)

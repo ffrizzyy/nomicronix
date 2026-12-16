@@ -67,6 +67,27 @@ def test_verify_reports_a_missing_start_when_since_is_earlier_than_the_first_can
     assert report.gaps == [(t(0), t(2))]
 
 
+def test_verify_bounds_are_restricted_to_the_checked_range() -> None:
+    store = make_store()
+    store.upsert_candles(make_candles(START, 10))
+
+    report = verify_series(store, "BTC/USDT", "1h", since_ms=t(3))
+
+    assert (report.count, report.first_open_ms, report.last_open_ms) == (7, t(3), t(9))
+    assert report.ok
+
+
+def test_verify_reports_no_candles_when_since_is_after_the_series() -> None:
+    store = make_store()
+    store.upsert_candles(make_candles(START, 10))
+
+    report = verify_series(store, "BTC/USDT", "1h", since_ms=t(20))
+
+    assert report.count == 0
+    assert report.first_open_ms is None and report.last_open_ms is None
+    assert not report.ok
+
+
 # --- refilling from the exchange ------------------------------------------------------------
 
 
@@ -113,6 +134,27 @@ def test_no_refill_is_attempted_when_there_are_no_gaps() -> None:
 
     assert not report.refill_attempted
     assert adapter.calls == []
+
+
+def test_refill_updates_the_report_bounds_after_filling_a_missing_start() -> None:
+    store = make_store()
+    store.upsert_candles(make_candles(t(3), 7))  # hours 3..9
+    adapter = FakeExchangeAdapter(make_candles(START, 10))
+
+    report = verify_series(
+        store,
+        "BTC/USDT",
+        "1h",
+        since_ms=START,
+        adapter=adapter,
+        config=make_config(),
+    )
+
+    assert report.refill_attempted
+    assert report.refilled_candles == 3
+    assert report.gaps == []
+    assert (report.count, report.first_open_ms, report.last_open_ms) == (10, t(0), t(9))
+    assert report.ok
 
 
 # --- the text report ------------------------------------------------------------------------

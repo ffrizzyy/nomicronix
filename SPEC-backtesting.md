@@ -67,8 +67,9 @@ Types:         uv run mypy src/nomicronix/backtesting
 
 There are no network tests. The module reads only from a `MarketDataStore`.
 
-CLI exit codes: `0` success, `1` invalid config or data error, `2` strategy or
-signal error, `3` output file already exists without `--force`.
+CLI exit codes: `0` success, `1` invalid config or data error (including
+non-finite or unparsable Decimal values), `2` strategy import or constructor
+error, `3` output file already exists without `--force`.
 
 ## Project Structure
 
@@ -167,13 +168,20 @@ same inputs serialize identically.
 
 **Data**
 
-- The range is half-open: `start_ms <= open_time_ms < end_ms`.
+- The range is half-open: `start_ms <= open_time_ms < end_ms`. The engine never
+  processes candles at or after `end_ms`, even if a longer list is supplied; an
+  empty in-window range raises `InsufficientDataError`.
+- All `Decimal` config fields must be finite. `NaN` and `Infinity` values are
+  rejected with `ValueError` at config construction.
 - `store.find_gaps(symbol, timeframe, start_ms, end_ms)` must return no gaps.
   Any gap raises `DataGapError` listing every missing range. No partial result is
   produced and no output file is written.
 - Fewer than `min_candles` closed candles raises `InsufficientDataError`.
 - Candles are ascending and de-duplicated by the store contract; the engine
   still asserts this before running.
+- `HistoryView` snapshots only the visible prefix into an immutable tuple;
+  later candles are unreachable and mutating the source list cannot change the
+  strategy's view.
 
 **Signal timing**
 
@@ -250,9 +258,11 @@ misleading infinity. JSON never contains `NaN` or `Infinity`.
   deterministic parameter-key sort. Parameter selection never sees test data.
 - If no combination reaches `min_train_trades`, use the best available and add a
   `NO_QUALIFYING_PARAMS` warning to that window.
-- Run the test window with the chosen parameters fixed. Feed up to
-  `warmup_candles` of pre-test history so indicators are warm, but suppress all
-  signals before `test_start` and start the test with the current OOS equity.
+- Run the test window with the chosen parameters fixed. Feed the larger of
+  `BacktestConfig.warmup_candles` and `WalkForwardConfig.warmup_candles` of
+  pre-test history so indicators are warm (loading that much from the store),
+  suppress all signals before `test_start`, and start the test with the current
+  OOS equity.
 - Compound each test window's return onto the OOS equity. Aggregate metrics are
   computed from the stitched OOS equity curve.
 - A final partial test window is dropped unless `allow_partial` is set and it has

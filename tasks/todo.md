@@ -143,6 +143,7 @@ strict data loading from `MarketDataStore`.
 - [x] Gap in the requested range raises `DataGapError` with exact ranges
 - [x] Fewer than `min_candles` raises `InsufficientDataError`
 - [x] Warm-up candles are loaded before `start_ms` without trading before start
+- [x] `BacktestConfig` rejects non-finite `Decimal` fields
 
 **Verification:** `uv run pytest tests/backtesting/test_data.py`
 
@@ -161,6 +162,8 @@ slippage, fixed-fraction sizing and forced end-of-data close.
 - [x] Stop-first when both levels are touched; gap through stop fills at open
 - [x] Fees and slippage are charged on both sides
 - [x] `HistoryView` never exposes a later candle
+- [x] `HistoryView` snapshots only the visible prefix; source mutation cannot change it
+- [x] The engine ignores candles at or after `end_ms`
 - [x] End-of-data close updates the final equity point
 
 **Verification:** `uv run pytest tests/backtesting/test_broker.py tests/backtesting/test_engine.py`
@@ -197,6 +200,7 @@ run frozen parameters on test with warm-up, and stitch OOS equity.
 - [x] Windows never overlap
 - [x] Test parameters come only from the train window
 - [x] OOS stitching matches manual compounding
+- [x] Walk-forward loads the larger of config and walk-forward warm-up
 - [x] Insufficient/partial windows are reported, not silently dropped
 
 **Verification:** `uv run pytest tests/backtesting/test_walk_forward.py`

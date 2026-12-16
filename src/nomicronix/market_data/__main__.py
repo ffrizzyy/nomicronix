@@ -7,7 +7,7 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from itertools import product
 
-from nomicronix.market_data.adapter import CcxtAdapter, ExchangeAdapter
+from nomicronix.market_data.adapter import AdapterError, CcxtAdapter, ExchangeAdapter
 from nomicronix.market_data.backfill import BackfillConfig, run_backfill
 from nomicronix.market_data.live import LiveConfig, run_live
 from nomicronix.market_data.models import Timeframe
@@ -79,11 +79,23 @@ def main(
     """
     args = _build_parser().parse_args(argv)
     config = config or BackfillConfig()
+    selected = adapter
+    try:
+        needs_adapter = args.command in {"backfill", "live"} or (
+            args.command == "verify" and args.refill
+        )
+        if needs_adapter and selected is None:
+            selected = _make_adapter(args)
+    except (AdapterError, AttributeError, ImportError, TypeError, ValueError) as exc:
+        print(f"error: could not create exchange adapter: {exc}", file=sys.stderr)
+        return 1
     if args.command == "backfill":
-        return _backfill(args, adapter or _make_adapter(args), config)
+        assert selected is not None
+        return _backfill(args, selected, config)
     if args.command == "live":
-        return _live(args, adapter or _make_adapter(args), config, should_stop)
-    return _verify(args, adapter, config)
+        assert selected is not None
+        return _live(args, selected, config, should_stop)
+    return _verify(args, selected, config)
 
 
 def _backfill(args: argparse.Namespace, adapter: ExchangeAdapter, config: BackfillConfig) -> int:

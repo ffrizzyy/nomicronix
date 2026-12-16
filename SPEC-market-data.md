@@ -90,6 +90,16 @@ class MarketDataStore(Protocol):
 Guarantees: results sorted ascending by `open_time_ms`, no duplicates, only
 closed candles (the in-progress candle is never returned), all timestamps UTC.
 
+CLI guarantees:
+
+- `verify` reports the count and first/last candle restricted to the checked
+  range (`--since` or the earliest stored candle, through the latest candle).
+  After `--refill`, those bounds are recomputed from what is actually stored.
+- If a command that needs the exchange cannot create the adapter (missing
+  `ccxt`, unknown exchange, invalid `--api-url`), it prints
+  `error: could not create exchange adapter: ...` and exits `1` without a
+  traceback. `verify` without `--refill` never constructs an adapter.
+
 ## Code Style
 
 - Type hints everywhere, `mypy --strict` clean.

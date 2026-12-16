@@ -104,8 +104,10 @@ class SignalProposer(Protocol):
     def propose(self, view: CandleView) -> SignalIdea | None: ...
 ```
 
-- `CandleView` exposes `candle` (the decision candle) and `history` (a read-only
-  `Sequence[Candle]` ending at that candle). It cannot expose a later candle.
+- `CandleView` is a read-only snapshot of the visible candle prefix, ending at
+  the decision candle (`candle`). Only the visible prefix is copied into an
+  immutable tuple, so later candles are never reachable and mutating the source
+  list cannot change the view.
 - `propose` is called once per closed candle, in ascending order, after at least
   `min_history` candles are available.
 - Returning `None` means no idea. Raising `ProposalError` records a warning and
@@ -139,6 +141,7 @@ class SignalProposer(Protocol):
 
 Both use **Wilder's ATR** over true ranges. If ATR is zero or the computed stop
 is not below entry, the proposer returns `None`; it never emits an invalid idea.
+Both reject non-finite or non-positive numeric constructor parameters.
 
 ### AI extension point
 
@@ -164,9 +167,10 @@ class AIProposer(Protocol):
   only for candles with `start_ms <= open_time_ms < end_ms`.
 - `created_at_ms` is the decision candle's close, never the wall clock, so reruns
   are reproducible.
-- Candles must be strictly ascending and free of duplicates. A gap anywhere in
-  the loaded range raises `DataGapError` with the missing ranges; a series
-  shorter than `min_history` raises `InsufficientDataError`.
+- Candles must be strictly ascending and free of duplicates. A gap in the
+  sequence supplied to `scan_candles` (including any gap in the sequence loaded
+  by `scan`) raises `DataGapError` with the missing ranges; a series shorter than
+  `min_history` raises `InsufficientDataError`.
 - The scan stops at the first candle that would exceed `max_signals`; it does
   not return a truncated batch.
 
@@ -174,7 +178,7 @@ class AIProposer(Protocol):
 
 A `SignalIdea` is rejected with a warning when:
 
-- entry, stop or target is non-positive;
+- entry, stop or target is non-finite or non-positive;
 - `stop >= entry` or `target <= entry`;
 - confidence is outside `[0, 1]`;
 - rationale is empty;
@@ -290,8 +294,9 @@ confidence outside `[0, 1]` and non-positive counts are rejected.
 
 ## Guarantees
 
-- **Causal.** `CandleView` physically slices at the decision index; a spy test
-  proves no later candle is reachable.
+- **Causal.** `CandleView` copies only the visible prefix into an immutable
+  tuple at the decision index; a spy test proves no later candle is reachable and
+  source-list mutation cannot affect the view.
 - **Proposal only.** The module cannot size, approve or place anything.
 - **Deterministic.** Same candles, strategy and config produce identical signal
   ids, ordering and bytes.

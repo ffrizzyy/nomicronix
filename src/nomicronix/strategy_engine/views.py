@@ -9,10 +9,10 @@ from nomicronix.market_data.models import Candle
 
 
 class CandleView(Sequence[Candle]):
-    """A read-only window over a candle list, ending at the decision candle.
+    """A read-only snapshot of the visible candle prefix, ending at the decision candle.
 
-    Slicing returns a tuple, so a proposer cannot reach a later candle through
-    ordinary indexing. The wrapped list is private to the engine.
+    Only the visible prefix is copied into an immutable tuple, so later candles
+    are never reachable and mutating the source list cannot change the view.
     """
 
     __slots__ = ("_candles", "_end")
@@ -20,7 +20,7 @@ class CandleView(Sequence[Candle]):
     def __init__(self, candles: Sequence[Candle], end: int) -> None:
         if not 0 <= end <= len(candles):
             raise ValueError("end must be inside the candle list")
-        self._candles = candles
+        self._candles = tuple(candles[:end])
         self._end = end
 
     @property
@@ -41,7 +41,7 @@ class CandleView(Sequence[Candle]):
 
     def __getitem__(self, index: int | slice) -> Candle | tuple[Candle, ...]:
         if isinstance(index, slice):
-            return tuple(self._candles[: self._end][index])
+            return self._candles[index]
         if index < 0:
             index += self._end
         if not 0 <= index < self._end:

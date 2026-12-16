@@ -313,3 +313,71 @@ def test_api_url_flag_is_forwarded_when_the_cli_builds_the_adapter(
         "exchange_id": "binance",
         "public_data_url": "https://data-api.binance.vision/api/v3",
     }
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        AdapterError("bad exchange"),
+        ImportError("ccxt is not installed"),
+        AttributeError("no such exchange"),
+        TypeError("unexpected argument"),
+        ValueError("public_data_url is supported for binance only"),
+    ],
+)
+def test_adapter_setup_failure_returns_one_without_a_traceback(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+) -> None:
+    import nomicronix.market_data.__main__ as market_main
+
+    def broken_adapter(*args: object, **kwargs: object) -> object:
+        raise error
+
+    monkeypatch.setattr(market_main, "CcxtAdapter", broken_adapter)
+
+    code = main(
+        [
+            "backfill",
+            "--exchange",
+            "missing",
+            "--symbols",
+            "BTC/USDT",
+            "--timeframes",
+            "1h",
+            "--since",
+            "2025-01-01",
+            "--db",
+            str(tmp_path / "market.sqlite"),
+        ],
+        config=make_config(),
+    )
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "error: could not create exchange adapter:" in captured.err
+    assert str(error) in captured.err
+    assert "Traceback" not in captured.err
+
+
+def test_verify_refill_adapter_setup_failure_returns_one(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import nomicronix.market_data.__main__ as market_main
+
+    def broken_adapter(*args: object, **kwargs: object) -> object:
+        raise ValueError("bad adapter configuration")
+
+    monkeypatch.setattr(market_main, "CcxtAdapter", broken_adapter)
+
+    code = main(verify_args(tmp_path / "market.sqlite", "--refill"), config=make_config())
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "error: could not create exchange adapter:" in captured.err
+    assert "bad adapter configuration" in captured.err
+    assert "Traceback" not in captured.err

@@ -32,6 +32,8 @@ def decimal_text(value: Decimal) -> str:
 
 
 def _positive(name: str, value: Decimal) -> None:
+    if not value.is_finite():
+        raise ProposalError(f"{name} must be finite, got {value}")
     if value <= 0:
         raise ProposalError(f"{name} must be positive, got {decimal_text(value)}")
 

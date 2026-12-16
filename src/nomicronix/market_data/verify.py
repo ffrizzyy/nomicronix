@@ -64,13 +64,15 @@ def verify_series(
             )
         gaps = store.find_gaps(symbol, timeframe, start_ms, end_ms)
 
-    count = len(store.get_candles(symbol, timeframe, start_ms, end_ms))
+    candles = store.get_candles(symbol, timeframe, start_ms, end_ms)
+    first_open_ms = candles[0].open_time_ms if candles else None
+    last_open_ms = candles[-1].open_time_ms if candles else None
     return VerifyReport(
         symbol,
         timeframe,
-        count,
-        earliest.open_time_ms,
-        latest.open_time_ms,
+        len(candles),
+        first_open_ms,
+        last_open_ms,
         gaps,
         refill_attempted,
         refilled,

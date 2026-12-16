@@ -57,6 +57,7 @@ Test command used below (offline): `uv run pytest tests/market_data -m "not netw
 - [x] `ExchangeAdapter.fetch_candles(symbol, timeframe, since_ms, limit)` returns `list[Candle]` sorted ascending
 - [x] `FakeExchangeAdapter` can be scripted to return data, duplicates, rate-limit errors and disconnects
 - [x] Real adapter returns data matching the `Candle` shape and never needs API keys _(2026-11-25 via the official spot mirror; no keys used)_
+- [x] Adapter setup failures print an error and exit 1 without a traceback
 
 **Verification:**
 - [x] Offline tests pass: `uv run pytest tests/market_data -m "not network"`
@@ -189,6 +190,7 @@ Test command used below (offline): `uv run pytest tests/market_data -m "not netw
 
 **Acceptance criteria:**
 - [x] `verify` prints first and last candle, row count, and any gap ranges
+- [x] `verify` bounds are restricted to the checked range and recomputed after refill
 - [x] Exits non-zero when gaps are found, zero otherwise
 - [x] Reports unfillable gaps (exchange returned nothing) separately from fixable ones
 

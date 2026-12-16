@@ -36,7 +36,11 @@ def run_walk_forward(
     config: BacktestConfig,
     wf: WalkForwardConfig,
 ) -> WalkForwardResult:
-    candles = load_candles(store, config)
+    load_config = replace(
+        config,
+        warmup_candles=max(config.warmup_candles, wf.warmup_candles),
+    )
+    candles = load_candles(store, load_config)
     return run_walk_forward_on_candles(
         candles,
         factory,
@@ -56,6 +60,7 @@ def run_walk_forward_on_candles(
     if not candles:
         raise WalkForwardError("no candles supplied")
     step_ms = Timeframe(config.timeframe).ms
+    warmup_candles = max(config.warmup_candles, wf.warmup_candles)
     windows, bounds_warnings = _window_bounds(
         config.start_ms, config.end_ms, wf, step_ms, config.min_candles
     )
@@ -72,7 +77,7 @@ def run_walk_forward_on_candles(
     for train_start, train_end, test_start, test_end in windows:
         train_candles = _slice(
             candles,
-            max(candles[0].open_time_ms, train_start - wf.warmup_candles * step_ms),
+            max(candles[0].open_time_ms, train_start - warmup_candles * step_ms),
             train_end,
         )
         results = [
@@ -85,7 +90,7 @@ def run_walk_forward_on_candles(
                         config,
                         start_ms=train_start,
                         end_ms=train_end,
-                        warmup_candles=wf.warmup_candles,
+                        warmup_candles=warmup_candles,
                         initial_cash=config.initial_cash,
                     ),
                 ),
@@ -103,7 +108,7 @@ def run_walk_forward_on_candles(
 
         test_candles = _slice(
             candles,
-            max(candles[0].open_time_ms, test_start - wf.warmup_candles * step_ms),
+            max(candles[0].open_time_ms, test_start - warmup_candles * step_ms),
             test_end,
         )
         test_result = run_backtest_on_candles(
@@ -113,7 +118,7 @@ def run_walk_forward_on_candles(
                 config,
                 start_ms=test_start,
                 end_ms=test_end,
-                warmup_candles=wf.warmup_candles,
+                warmup_candles=warmup_candles,
                 initial_cash=oos_equity,
             ),
         )

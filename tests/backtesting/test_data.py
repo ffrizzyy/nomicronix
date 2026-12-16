@@ -41,6 +41,26 @@ def test_config_validates_bounds() -> None:
         make_config(quantity_step=Decimal("0"))
 
 
+@pytest.mark.parametrize(
+    "field",
+    [
+        "initial_cash",
+        "fee_bps",
+        "slippage_bps",
+        "position_fraction",
+        "min_notional",
+        "quantity_step",
+    ],
+)
+@pytest.mark.parametrize(
+    "value",
+    [Decimal("NaN"), Decimal("Infinity"), Decimal("-Infinity")],
+)
+def test_config_rejects_non_finite_decimals(field: str, value: Decimal) -> None:
+    with pytest.raises(ValueError, match="finite"):
+        make_config(**{field: value})
+
+
 def test_walk_forward_config_validates_bounds() -> None:
     with pytest.raises(ValueError):
         WalkForwardConfig(train_ms=0, test_ms=1, step_ms=1)

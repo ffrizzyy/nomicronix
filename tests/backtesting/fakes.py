@@ -173,3 +173,13 @@ class BiasEntry(Strategy):
             target_price=candle.close * Decimal("1.20"),
             reason="bias-entry",
         )
+
+
+class RejectingInit(Strategy):
+    """Fail construction so CLI tests can check strategy error handling."""
+
+    def __init__(self) -> None:
+        raise ValueError("bad strategy config")
+
+    def on_candle(self, candle: Candle, history: Sequence[Candle]) -> Signal | None:
+        return None

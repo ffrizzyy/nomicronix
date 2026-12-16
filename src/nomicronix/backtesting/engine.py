@@ -37,13 +37,19 @@ def run_backtest_on_candles(
     """Run on an already-loaded, gap-free list. Used by walk-forward windows."""
     if not candles:
         raise InsufficientDataError("no candles supplied")
+    window_candles = [
+        candle for candle in candles if config.start_ms <= candle.open_time_ms < config.end_ms
+    ]
+    if not window_candles:
+        raise InsufficientDataError("no candles inside the requested trade range")
+    candles = [candle for candle in candles if candle.open_time_ms < config.end_ms]
 
     broker = Broker(config, FixedFractionSizer(config.position_fraction))
     equity_curve: list[EquityPoint] = []
     pending: Signal | None = None
 
     for index, candle in enumerate(candles):
-        in_window = candle.open_time_ms >= config.start_ms
+        in_window = config.start_ms <= candle.open_time_ms < config.end_ms
 
         if pending is not None:
             if in_window:
@@ -77,7 +83,7 @@ def run_backtest_on_candles(
     if not equity_curve:
         raise InsufficientDataError("no candles inside the requested trade range")
 
-    last = candles[-1]
+    last = window_candles[-1]
     if pending is not None:
         broker.skip(last, SkipReason.END_OF_DATA_PENDING, "signal on the final candle")
     exposed = broker.position is not None
@@ -88,7 +94,6 @@ def run_backtest_on_candles(
         exposed=exposed,
     )
 
-    window_candles = [c for c in candles if c.open_time_ms >= config.start_ms]
     first_ms = window_candles[0].open_time_ms
     last_ms = window_candles[-1].open_time_ms
     metrics = compute_metrics(

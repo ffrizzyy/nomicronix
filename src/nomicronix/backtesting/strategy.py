@@ -23,14 +23,14 @@ StrategyFactory = Callable[[Mapping[str, object]], Strategy]
 
 
 class HistoryView(Sequence[Candle]):
-    """A read-only window over the full candle list, ending at the current index."""
+    """A read-only snapshot of the visible candle prefix, ending at the current index."""
 
     __slots__ = ("_candles", "_end")
 
     def __init__(self, candles: Sequence[Candle], end: int) -> None:
         if not 0 <= end <= len(candles):
             raise ValueError("end must be inside the candle list")
-        self._candles = candles
+        self._candles = tuple(candles[:end])
         self._end = end
 
     def __len__(self) -> int:
@@ -44,7 +44,7 @@ class HistoryView(Sequence[Candle]):
 
     def __getitem__(self, index: int | slice) -> Candle | tuple[Candle, ...]:
         if isinstance(index, slice):
-            return tuple(self._candles[: self._end][index])
+            return self._candles[index]
         if index < 0:
             index += self._end
         if not 0 <= index < self._end:

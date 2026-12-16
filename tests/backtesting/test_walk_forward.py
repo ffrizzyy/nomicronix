@@ -1,15 +1,16 @@
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from decimal import Decimal
 
 import pytest
 
-from nomicronix.backtesting.models import BacktestConfig, WalkForwardConfig
+from nomicronix.backtesting.models import BacktestConfig, Signal, WalkForwardConfig
 from nomicronix.backtesting.strategy import Strategy
 from nomicronix.backtesting.walk_forward import (
     WalkForwardError,
     run_walk_forward,
     run_walk_forward_on_candles,
 )
+from nomicronix.market_data.models import Candle
 from tests.backtesting.fakes import (
     HOUR_MS,
     JAN_1_2025_MS,
@@ -220,3 +221,45 @@ def test_repeated_runs_are_identical() -> None:
     assert first.windows == second.windows
     assert first.oos_equity_curve == second.oos_equity_curve
     assert first.metrics == second.metrics
+
+
+@pytest.mark.parametrize(
+    ("config_warmup", "wf_warmup"),
+    [(0, 10), (10, 0), (5, 10)],
+)
+def test_run_walk_forward_loads_the_larger_warmup(config_warmup: int, wf_warmup: int) -> None:
+    seen_first: list[int] = []
+
+    class RecordingBias(BiasEntry):
+        def __init__(self, **params: object) -> None:
+            super().__init__(**params)  # type: ignore[arg-type]
+            self.recorded = False
+
+        def on_candle(self, candle: Candle, history: Sequence[Candle]) -> Signal | None:
+            if not self.recorded:
+                seen_first.append(history[0].open_time_ms)
+                self.recorded = True
+            return super().on_candle(candle, history)
+
+    def recording_factory(params: Mapping[str, object]) -> Strategy:
+        return RecordingBias(**params)
+
+    store = make_store(make_candles(100))
+    cfg = make_config(
+        start_ms=JAN_1_2025_MS + 50 * HOUR_MS,
+        end_ms=JAN_1_2025_MS + 100 * HOUR_MS,
+        warmup_candles=config_warmup,
+    )
+    warmup = max(config_warmup, wf_warmup)
+
+    result = run_walk_forward(
+        store,
+        recording_factory,
+        {"bias": (1,)},
+        cfg,
+        wf(warmup_candles=wf_warmup),
+    )
+
+    assert seen_first[0] == JAN_1_2025_MS + (50 - warmup) * HOUR_MS
+    assert result.windows[0].train.config.warmup_candles == warmup
+    assert result.windows[0].test.config.warmup_candles == warmup

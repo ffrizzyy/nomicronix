@@ -19,8 +19,9 @@ Backtest output is research evidence. It is never a live trading signal.
 - **Strategy:** any object with
   `on_candle(candle, history) -> Signal | None`. It returns a signal at the
   candle's close. Construct a fresh instance for every run or walk-forward window.
-- **History view:** a read-only `Sequence[Candle]` ending at the current candle.
-  It physically cannot expose a later candle.
+- **History view:** a read-only snapshot of the visible candle prefix, ending at
+  the current candle. Only that prefix is copied into an immutable tuple, so
+  later candles are unreachable and source-list mutation cannot change it.
 - **Signal:** `ENTER_LONG` with a required stop and optional target, or
   `EXIT_LONG`.
 - **Broker:** simulated cash, one open long position, fees, slippage, stops and
@@ -69,6 +70,9 @@ A signal produced while processing candle `i` is filled at the **open of candle
   the loader checks it anyway.
 - Warm-up candles are loaded before `start_ms`. The strategy sees them so
   indicators are primed, but signals before `start_ms` are discarded.
+- The engine never processes candles at or after `end_ms`, even if given a
+  longer list; a range with no in-window candles raises `InsufficientDataError`.
+- All numeric config fields must be finite; `NaN` and `Infinity` are rejected.
 
 `BacktestConfig` defaults: 1,000 USDT cash, 10 bps fee per side, 5 bps adverse
 slippage, 25% of equity per position, 10 USDT minimum notional, `0.00001`
@@ -153,9 +157,10 @@ disabled.
 - If no combination reaches `min_train_trades`, use the best available and add a
   `NO_QUALIFYING_PARAMS` warning to that window. The warning is also surfaced at
   the top level as `window N: NO_QUALIFYING_PARAMS`.
-- Run the test window with the chosen parameters fixed. Load up to
-  `warmup_candles` of pre-test history so indicators are warm, suppress all signals
-  before `test_start`, and start the test from the current out-of-sample equity.
+- Run the test window with the chosen parameters fixed. Load the larger of
+  `BacktestConfig.warmup_candles` and `WalkForwardConfig.warmup_candles` of
+  pre-test history so indicators are warm, suppress all signals before
+  `test_start`, and start the test from the current out-of-sample equity.
 - Compound each test window's final equity into the next window. Aggregate metrics
   are computed from the stitched OOS equity curve.
 - A final partial test window is dropped unless `allow_partial` is set and it has
