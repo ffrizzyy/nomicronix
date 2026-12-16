@@ -375,6 +375,12 @@ class ExecutionStore:
         ).fetchall()
         return [_event_from_row(row) for row in rows]
 
+    def events_by_type(self, event_type: EventType) -> list[OrderEvent]:
+        rows = self._conn.execute(
+            "SELECT * FROM events WHERE event_type = ? ORDER BY id", (str(event_type),)
+        ).fetchall()
+        return [_event_from_row(row) for row in rows]
+
     def event_count(self) -> int:
         row = self._conn.execute("SELECT COUNT(*) AS n FROM events").fetchone()
         return int(row["n"])

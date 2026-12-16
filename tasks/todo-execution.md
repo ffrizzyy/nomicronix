@@ -194,6 +194,9 @@ positions behind the exact phrase.
 - [x] `flatten` keeps going past per-order and per-position failures, cancels
       timed-out sells, records late partial fills from the cancel snapshot, and
       reports errors in an incomplete flatten that exits `3`
+- [x] A sell journaled before a crash is recovered by client order id, canceled
+      if still open, applied idempotently to risk, or retried when the exchange
+      never saw it; unresolved recovery blocks only that position
 - [x] Every action is journaled before output
 
 **Verification:** `uv run pytest tests/execution/test_flatten.py`

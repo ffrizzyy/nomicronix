@@ -206,6 +206,14 @@ These are the reason the module exists. Each is enforced, not documented away.
   exchange order id so retrying after a partial fill records a separate close.
   An exchange order whose side, client id or symbol does not match the attempt
   is rejected as `wrong_order` and never reported as a close.
+- On startup, `flatten` resolves earlier `sell` events without a `close` or
+  `sell_missing` event by client order id. A missing exchange order is journaled
+  `sell_missing` and retried; a found order is canceled if still open, validated,
+  and its fill is applied through `risk-engine` with the same fill key before a
+  recovered `close` event is journaled. A recovery lookup, cancel or validation
+  failure is journaled (`recover` / `recover_cancel`), leaves the attempt
+  unresolved, skips only that position with reason `recovery_failed`, and still
+  lets other positions close.
 - Order quantities are passed to the exchange client as exact decimal strings,
   never through binary `float`, so the approved or flatten-quantized `Decimal`
   reaches the exchange request unchanged.

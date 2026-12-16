@@ -61,9 +61,9 @@ in the paper book, quantities that round down to zero, sells below the exchange
 minimum quantity, and sells below minimum notional at the live ticker bid are
 skipped and reported instead of sent. Every skip journals its reason
 (`no_exchange_balance`, `symbol_filters`, `min_quantity`, `market_price`,
-`min_notional`) under a `flattened` event; a failed filter or ticker probe skips
-that position so other positions can still close. `flatten` reports a
-`skipped_reasons` map alongside the skipped signal ids.
+`min_notional`, `recovery_failed`) under a `flattened` event; a failed filter or
+ticker probe skips that position so other positions can still close. `flatten`
+reports a `skipped_reasons` map alongside the skipped signal ids.
 
 The panic path keeps working after individual exchange failures and reports them
 instead of aborting the whole flatten. A failed open-order cancel, fill apply,
@@ -80,12 +80,21 @@ filled quantity and average price for risk and the close report. Any error,
 timeout, skip or partial sell makes the flatten incomplete and exits `3`.
 
 Each sell attempt gets its own client order id (`flatten:{signal_id}:{attempt}`)
-and is journaled as a `flattened` `sell` event before the exchange call. Close
-fills use the exchange order id in their durable fill key, so retrying `flatten`
-after a partial fill records a second, distinct close instead of colliding with
-the first. An exchange order whose side is not `sell`, or whose client id or
-symbol does not match the attempt, is rejected as `wrong_order` and never
-reported as a close.
+and is journaled as a `flattened` `sell` event before the exchange call. Before
+selling, `flatten` resolves any earlier `sell` event that has no `close` or
+`sell_missing` event: it looks up the attempt by client order id, cancels a
+still-open order, validates identity, side, quantity and fee currency, and
+applies the fill to risk with the same exchange-order fill key before
+journaling a recovered `close`. An attempt the exchange never saw is journaled
+`sell_missing` and retried with the next attempt number. A lookup, cancel or
+validation failure journals a `recover` / `recover_cancel` error, leaves the
+attempt unresolved, skips that position with `recovery_failed`, and still lets
+the other positions close; the next run retries recovery. Close fills use the
+exchange order id in their durable fill key, so retrying `flatten` after a
+partial fill or a crash after the risk commit is idempotent rather than
+colliding with the first close. An exchange order whose side is not `sell`, or
+whose client id, symbol or fill values do not match the attempt, is rejected as
+`wrong_order` / `overfilled` / `bad_fill` and never reported as a close.
 
 ## Preflight
 

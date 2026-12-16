@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from nomicronix.execution.models import (
+    EventType,
     ExchangeError,
     IntentError,
     IntentState,
@@ -771,6 +772,275 @@ def test_a_flatten_order_with_the_wrong_side_is_rejected() -> None:
         assert error.subject == signal.signal_id
         assert error.stage == "sell"
         assert error.code == "wrong_order"
+        assert len(harness.risk.positions()) == 1
+    finally:
+        harness.close()
+
+
+def _flatten_actions(harness, signal) -> list[object]:
+    return [
+        event.payload.get("action")
+        for event in harness.store.events_for(intent_id_for(signal.signal_id))
+        if event.event_type == EventType.FLATTENED
+    ]
+
+
+def test_a_crash_after_journaling_a_sell_before_the_exchange_call_is_retried(
+    monkeypatch,
+) -> None:
+    harness, signal, _ = filled_harness()
+    try:
+
+        def crash(*args: object, **kwargs: object) -> object:
+            raise RuntimeError("simulated crash before the exchange call")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(harness.adapter, "create_market_order", crash)
+            with pytest.raises(RuntimeError, match="simulated crash"):
+                harness.service.flatten("FLATTEN NOW")
+
+        assert harness.adapter.create_calls[1:] == []
+        assert len(harness.risk.positions()) == 1
+        assert _flatten_actions(harness, signal) == ["sell"]
+
+        flattened = harness.service.flatten("FLATTEN NOW")
+
+        assert flattened.errors == ()
+        assert flattened.skipped == ()
+        assert len(flattened.closed) == 1
+        assert flattened.closed[0].filled_quantity == Decimal("1")
+        assert harness.risk.positions() == ()
+        assert harness.adapter.create_calls[-1][3] == intent_id_for(f"flatten:{signal.signal_id}:1")
+        assert _flatten_actions(harness, signal) == ["sell", "sell_missing", "sell", "close"]
+    finally:
+        harness.close()
+
+
+def test_a_crash_after_the_exchange_fill_before_risk_is_recovered(monkeypatch) -> None:
+    harness, signal, _ = filled_harness()
+    try:
+
+        def crash(*args: object, **kwargs: object) -> object:
+            raise RuntimeError("simulated crash before risk")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(harness.risk, "record_fill", crash)
+            with pytest.raises(RuntimeError, match="simulated crash"):
+                harness.service.flatten("FLATTEN NOW")
+
+        assert len(harness.adapter.create_calls) == 2
+        assert len(harness.risk.positions()) == 1
+
+        flattened = harness.service.flatten("FLATTEN NOW")
+
+        assert flattened.errors == ()
+        assert len(flattened.closed) == 1
+        assert flattened.closed[0].filled_quantity == Decimal("1")
+        assert harness.risk.positions() == ()
+        assert len(harness.adapter.create_calls) == 2
+        events = [
+            event
+            for event in harness.store.events_for(intent_id_for(signal.signal_id))
+            if event.event_type == EventType.FLATTENED
+        ]
+        assert [event.payload.get("action") for event in events] == ["sell", "close"]
+        assert events[-1].payload["recovered"] is True
+    finally:
+        harness.close()
+
+
+def test_a_crash_after_the_risk_commit_replays_the_close_idempotently(
+    monkeypatch,
+) -> None:
+    harness, signal, _ = filled_harness()
+    try:
+        original = harness.risk.record_fill
+
+        def commit_then_crash(*args: object, **kwargs: object) -> object:
+            original(*args, **kwargs)  # type: ignore[arg-type]
+            raise RuntimeError("simulated crash after the risk commit")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(harness.risk, "record_fill", commit_then_crash)
+            with pytest.raises(RuntimeError, match="simulated crash"):
+                harness.service.flatten("FLATTEN NOW")
+
+        assert harness.risk.positions() == ()
+
+        flattened = harness.service.flatten("FLATTEN NOW")
+
+        assert flattened.errors == ()
+        assert len(flattened.closed) == 1
+        assert flattened.closed[0].filled_quantity == Decimal("1")
+        assert len(harness.adapter.create_calls) == 2
+        assert _flatten_actions(harness, signal) == ["sell", "close"]
+    finally:
+        harness.close()
+
+
+def test_a_crashed_partial_sell_is_closed_and_the_remainder_is_sold(monkeypatch) -> None:
+    harness, signal, _ = filled_harness()
+    try:
+        client_id = intent_id_for(f"flatten:{signal.signal_id}:0")
+        harness.adapter.queue(
+            client_id,
+            make_order(
+                client_order_id=client_id,
+                exchange_order_id="ex-flat-open",
+                side="sell",
+                status=OrderStatus.OPEN,
+                filled_quantity="0.4",
+                average_price="100",
+                raw_status="PARTIALLY_FILLED",
+            ),
+        )
+
+        def crash(*args: object, **kwargs: object) -> object:
+            raise RuntimeError("simulated crash while polling")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(harness.adapter, "fetch_order", crash)
+            with pytest.raises(RuntimeError, match="simulated crash"):
+                harness.service.flatten("FLATTEN NOW")
+
+        assert len(harness.risk.positions()) == 1
+
+        flattened = harness.service.flatten("FLATTEN NOW")
+
+        assert flattened.errors == ()
+        assert [closed.filled_quantity for closed in flattened.closed] == [
+            Decimal("0.4"),
+            Decimal("0.6"),
+        ]
+        assert harness.risk.positions() == ()
+        assert [call[3] for call in harness.adapter.create_calls[1:]] == [
+            client_id,
+            intent_id_for(f"flatten:{signal.signal_id}:1"),
+        ]
+        events = [
+            event
+            for event in harness.store.events_for(intent_id_for(signal.signal_id))
+            if event.event_type == EventType.FLATTENED
+        ]
+        assert [event.payload.get("action") for event in events] == [
+            "sell",
+            "close",
+            "sell",
+            "close",
+        ]
+        assert events[1].payload["recovered"] is True
+    finally:
+        harness.close()
+
+
+def test_a_failed_recovery_lookup_blocks_a_new_sell_until_the_next_run(
+    monkeypatch,
+) -> None:
+    harness, signal, _ = filled_harness()
+    try:
+
+        def crash(*args: object, **kwargs: object) -> object:
+            raise RuntimeError("simulated crash before the exchange call")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(harness.adapter, "create_market_order", crash)
+            with pytest.raises(RuntimeError, match="simulated crash"):
+                harness.service.flatten("FLATTEN NOW")
+
+        harness.adapter.failures["fetch_order_by_client_id"] = ExchangeError(
+            "exchange unavailable", code="network_error"
+        )
+        blocked = harness.service.flatten("FLATTEN NOW")
+
+        assert blocked.closed == ()
+        assert blocked.skipped == (signal.signal_id,)
+        assert blocked.skipped_reasons == ((signal.signal_id, "recovery_failed"),)
+        assert len(blocked.errors) == 1
+        assert blocked.errors[0].stage == "recover"
+        assert blocked.errors[0].code == "network_error"
+        assert harness.adapter.create_calls[1:] == []
+        assert len(harness.risk.positions()) == 1
+
+        del harness.adapter.failures["fetch_order_by_client_id"]
+        retried = harness.service.flatten("FLATTEN NOW")
+
+        assert retried.errors == ()
+        assert len(retried.closed) == 1
+        assert harness.risk.positions() == ()
+    finally:
+        harness.close()
+
+
+def test_a_recovery_cancel_failure_keeps_the_position_and_reports_it(monkeypatch) -> None:
+    harness, signal, _ = filled_harness()
+    try:
+        client_id = intent_id_for(f"flatten:{signal.signal_id}:0")
+        harness.adapter.queue(
+            client_id,
+            make_order(
+                client_order_id=client_id,
+                exchange_order_id="ex-flat-open",
+                side="sell",
+                status=OrderStatus.OPEN,
+                filled_quantity="0.4",
+                average_price="100",
+                raw_status="PARTIALLY_FILLED",
+            ),
+        )
+
+        def crash(*args: object, **kwargs: object) -> object:
+            raise RuntimeError("simulated crash while polling")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(harness.adapter, "fetch_order", crash)
+            with pytest.raises(RuntimeError, match="simulated crash"):
+                harness.service.flatten("FLATTEN NOW")
+
+        harness.adapter.failures["cancel_order"] = ExchangeError(
+            "cancel refused", code="exchange_rejected"
+        )
+        blocked = harness.service.flatten("FLATTEN NOW")
+
+        assert [error.stage for error in blocked.errors] == ["cancel", "recover_cancel"]
+        assert blocked.skipped_reasons == ((signal.signal_id, "recovery_failed"),)
+        assert blocked.closed == ()
+        assert len(harness.risk.positions()) == 1
+        assert [call[3] for call in harness.adapter.create_calls[1:]] == [client_id]
+    finally:
+        harness.close()
+
+
+def test_a_recovered_order_with_the_wrong_side_is_refused(monkeypatch) -> None:
+    harness, signal, _ = filled_harness()
+    try:
+        client_id = intent_id_for(f"flatten:{signal.signal_id}:0")
+        harness.adapter.queue(
+            client_id,
+            make_order(
+                client_order_id=client_id,
+                exchange_order_id="ex-flat-buy",
+                side="buy",
+                status=OrderStatus.OPEN,
+                filled_quantity="0.4",
+                average_price="100",
+                raw_status="PARTIALLY_FILLED",
+            ),
+        )
+
+        def crash(*args: object, **kwargs: object) -> object:
+            raise RuntimeError("simulated crash while polling")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(harness.adapter, "fetch_order", crash)
+            with pytest.raises(RuntimeError, match="simulated crash"):
+                harness.service.flatten("FLATTEN NOW")
+
+        blocked = harness.service.flatten("FLATTEN NOW")
+
+        assert len(blocked.errors) == 1
+        assert blocked.errors[0].stage == "recover"
+        assert blocked.errors[0].code == "wrong_order"
+        assert blocked.skipped_reasons == ((signal.signal_id, "recovery_failed"),)
         assert len(harness.risk.positions()) == 1
     finally:
         harness.close()

@@ -21,12 +21,14 @@ from nomicronix.execution.models import (
     ExchangeOrder,
     IntentError,
     OrderEvent,
+    OrderStatus,
     intent_id_for,
 )
 from nomicronix.execution.store import ExecutionStore
 from nomicronix.risk_engine.models import Fill, FillAction, Position
 from nomicronix.risk_engine.service import RiskService
 from nomicronix.risk_engine.sizing import floor_to_step
+from nomicronix.risk_engine.store import ApprovalError
 
 FLATTEN_PHRASE = "FLATTEN NOW"
 
@@ -78,6 +80,289 @@ def _skip(
             {"action": "skip", "reason": reason, **payload},
         )
     )
+
+
+def _unresolved_sell_events(store: ExecutionStore) -> list[OrderEvent]:
+    events = store.events_by_type(EventType.FLATTENED)
+    resolved = {
+        str(event.payload.get("client_order_id"))
+        for event in events
+        if event.payload.get("action") in {"close", "sell_missing"}
+        and event.payload.get("client_order_id")
+    }
+    return [
+        event
+        for event in events
+        if event.payload.get("action") == "sell"
+        and str(event.payload.get("client_order_id") or "") not in resolved
+    ]
+
+
+def _signal_id_for_event(
+    store: ExecutionStore, event: OrderEvent, positions: tuple[Position, ...]
+) -> str | None:
+    raw = event.payload.get("signal_id")
+    if isinstance(raw, str) and raw:
+        return raw
+    for position in positions:
+        if intent_id_for(position.signal_id) == event.intent_id:
+            return position.signal_id
+    for intent in store.list_intents():
+        if intent.intent_id == event.intent_id:
+            return intent.signal_id
+    return None
+
+
+def _recover_flatten_sells(
+    risk: RiskService,
+    store: ExecutionStore,
+    adapter: ExchangeAdapter,
+    now: int,
+    *,
+    errors: list[FlattenError],
+    closed: list[ClosedPosition],
+) -> set[str]:
+    """Resolve sell attempts journaled by a previous flatten that crashed.
+
+    A sell event is written before the exchange call, so an attempt without a
+    matching close or ``sell_missing`` event may already have reached the
+    exchange. Look it up by client id, cancel any resting remainder, and apply
+    the fill through risk with the same deterministic fill key.
+    """
+    blocked: set[str] = set()
+    for event in _unresolved_sell_events(store):
+        client_order_id = str(event.payload.get("client_order_id") or "")
+        positions = risk.positions(now_ms=now)
+        signal_id = _signal_id_for_event(store, event, positions)
+        symbol = str(event.payload.get("symbol") or "")
+        if signal_id is None:
+            _error(
+                store,
+                now,
+                errors,
+                event_intent_id=event.intent_id,
+                subject=client_order_id or event.intent_id,
+                stage="recover",
+                exc=ExchangeError(
+                    "flatten recovery cannot identify the position signal",
+                    code="unknown_signal",
+                ),
+                payload={"client_order_id": client_order_id, "symbol": symbol},
+            )
+            continue
+        event_intent_id = intent_id_for(signal_id)
+        if not symbol:
+            position = next((p for p in positions if p.signal_id == signal_id), None)
+            symbol = "" if position is None else position.symbol
+        if not client_order_id or not symbol:
+            _error(
+                store,
+                now,
+                errors,
+                event_intent_id=event_intent_id,
+                subject=signal_id,
+                stage="recover",
+                exc=ExchangeError(
+                    "flatten sell event has no client order id or symbol", code="bad_event"
+                ),
+                payload={"client_order_id": client_order_id, "symbol": symbol},
+            )
+            blocked.add(signal_id)
+            continue
+
+        try:
+            order = adapter.fetch_order_by_client_id(symbol, client_order_id)
+        except ExchangeError as exc:
+            if exc.code == "unknown_order":
+                store.append_event(
+                    OrderEvent(
+                        event_intent_id,
+                        EventType.FLATTENED,
+                        now,
+                        {
+                            "action": "sell_missing",
+                            "client_order_id": client_order_id,
+                            "symbol": symbol,
+                            "signal_id": signal_id,
+                        },
+                    )
+                )
+                continue
+            _error(
+                store,
+                now,
+                errors,
+                event_intent_id=event_intent_id,
+                subject=signal_id,
+                stage="recover",
+                exc=exc,
+                payload={
+                    "client_order_id": client_order_id,
+                    "symbol": symbol,
+                    "phase": "lookup",
+                },
+            )
+            blocked.add(signal_id)
+            continue
+
+        if order.status is OrderStatus.OPEN:
+            try:
+                canceled = adapter.cancel_order(order.exchange_order_id, order.symbol)
+            except ExchangeError as exc:
+                _error(
+                    store,
+                    now,
+                    errors,
+                    event_intent_id=event_intent_id,
+                    subject=signal_id,
+                    stage="recover_cancel",
+                    exc=exc,
+                    payload={
+                        "client_order_id": client_order_id,
+                        "exchange_order_id": order.exchange_order_id,
+                        "symbol": symbol,
+                    },
+                )
+                blocked.add(signal_id)
+                continue
+            if canceled.status is OrderStatus.OPEN:
+                _error(
+                    store,
+                    now,
+                    errors,
+                    event_intent_id=event_intent_id,
+                    subject=signal_id,
+                    stage="recover_cancel",
+                    exc=ExchangeError(
+                        "flatten sell is still open after recovery cancel",
+                        code="still_open",
+                    ),
+                    payload={
+                        "client_order_id": client_order_id,
+                        "exchange_order_id": canceled.exchange_order_id,
+                        "symbol": symbol,
+                    },
+                )
+                blocked.add(signal_id)
+                continue
+            order = canceled
+
+        try:
+            if order.client_order_id != client_order_id:
+                raise ExchangeError(
+                    "recovered flatten order does not belong to this attempt",
+                    code="wrong_order",
+                )
+            if order.symbol != symbol:
+                raise ExchangeError(
+                    "recovered flatten order symbol does not match the position",
+                    code="wrong_order",
+                )
+            if order.side != "sell":
+                raise ExchangeError(
+                    f"recovered flatten order side {order.side!r} is not sell",
+                    code="wrong_order",
+                )
+            filled = order.filled_quantity
+            quote_fee, base_fee = split_fee(order)
+            if filled == 0 and (quote_fee > 0 or base_fee > 0):
+                raise ExchangeError(
+                    "recovered flatten sell reported a fee without a fill", code="bad_fill"
+                )
+            reduction = filled + base_fee
+            position = next(
+                (p for p in risk.positions(now_ms=now) if p.signal_id == signal_id), None
+            )
+            if position is not None and reduction > position.quantity:
+                raise ExchangeError(
+                    "recovered flatten sell filled more than the open position",
+                    code="overfilled",
+                )
+            if filled > 0:
+                if order.average_price is None:
+                    raise ExchangeError(
+                        "recovered flatten sell reported a fill without an average price",
+                        code="bad_fill",
+                    )
+                try:
+                    risk.record_fill(
+                        signal_id,
+                        Fill(
+                            action=FillAction.CLOSE,
+                            symbol=symbol,
+                            quantity=filled,
+                            price=order.average_price,
+                            fee=quote_fee,
+                            filled_at_ms=now,
+                            base_fee=base_fee,
+                        ),
+                        now_ms=now,
+                        fill_key=f"flatten:{order.exchange_order_id}:{filled}",
+                    )
+                except (ApprovalError, ValueError) as exc:
+                    raise ExchangeError(
+                        f"recovered flatten fill was refused by risk: {exc}",
+                        code="risk_refused",
+                    ) from exc
+            requested_raw = event.payload.get("requested_quantity")
+            if requested_raw is not None:
+                requested = Decimal(str(requested_raw))
+            elif position is not None:
+                requested = position.quantity
+            else:
+                requested = filled
+            closed.append(
+                ClosedPosition(
+                    signal_id=signal_id,
+                    symbol=symbol,
+                    requested_quantity=requested,
+                    filled_quantity=filled,
+                    average_price=order.average_price,
+                    fee=order.fee,
+                )
+            )
+            store.append_event(
+                OrderEvent(
+                    event_intent_id,
+                    EventType.FLATTENED,
+                    now,
+                    {
+                        "action": "close",
+                        "recovered": True,
+                        "client_order_id": client_order_id,
+                        "exchange_order_id": order.exchange_order_id,
+                        "status": str(order.status),
+                        "requested_quantity": str(requested),
+                        "filled_quantity": str(filled),
+                        "average_price": (
+                            None if order.average_price is None else str(order.average_price)
+                        ),
+                        "fee": str(order.fee),
+                        "fee_currency": order.fee_currency,
+                        "quote_fee": str(quote_fee),
+                        "base_fee": str(base_fee),
+                    },
+                )
+            )
+        except ExchangeError as exc:
+            _error(
+                store,
+                now,
+                errors,
+                event_intent_id=event_intent_id,
+                subject=signal_id,
+                stage="recover",
+                exc=exc,
+                payload={
+                    "client_order_id": client_order_id,
+                    "exchange_order_id": order.exchange_order_id,
+                    "symbol": symbol,
+                    "status": str(order.status),
+                    "filled_quantity": str(order.filled_quantity),
+                },
+            )
+            blocked.add(signal_id)
+    return blocked
 
 
 def _error(
@@ -145,6 +430,7 @@ def flatten(
     skipped: list[str] = []
     skipped_reasons: list[tuple[str, str]] = []
     errors: list[FlattenError] = []
+    closed: list[ClosedPosition] = []
 
     try:
         open_orders = adapter.open_orders()
@@ -216,7 +502,14 @@ def flatten(
                 )
             )
 
-    closed: list[ClosedPosition] = []
+    blocked_signals = _recover_flatten_sells(
+        risk,
+        store,
+        adapter,
+        now,
+        errors=errors,
+        closed=closed,
+    )
     try:
         balances = adapter.balances()
     except ExchangeError as exc:
@@ -231,13 +524,24 @@ def flatten(
         )
         return FlattenResult(
             canceled=tuple(canceled),
-            closed=(),
+            closed=tuple(closed),
             timed_out=tuple(timed_out),
             skipped=tuple(skipped),
             skipped_reasons=tuple(skipped_reasons),
             errors=tuple(errors),
         )
     for position in risk.positions(now_ms=now):
+        if position.signal_id in blocked_signals:
+            _skip(
+                store,
+                now,
+                position,
+                skipped,
+                skipped_reasons,
+                "recovery_failed",
+                {"risk_quantity": str(position.quantity)},
+            )
+            continue
         base = position.symbol.split("/")[0]
         available = balances.get(base, Decimal(0))
         quantity = min(position.quantity, available)
@@ -383,6 +687,8 @@ def flatten(
                     "symbol": position.symbol,
                     "quantity": str(quantity),
                     "attempt": attempt,
+                    "signal_id": position.signal_id,
+                    "requested_quantity": str(position.quantity),
                 },
             )
         )
