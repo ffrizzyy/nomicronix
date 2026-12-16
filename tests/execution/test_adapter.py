@@ -624,6 +624,10 @@ def test_permissions_return_an_empty_set_when_absent_or_malformed() -> None:
     malformed.fetch_permissions = lambda: {"permissions": "spot"}  # type: ignore[method-assign]
     assert adapter(malformed).fetch_permissions() == set()
 
+    coerced = FakeClient()
+    coerced.fetch_permissions = lambda: {"permissions": ["spot", 123]}  # type: ignore[method-assign]
+    assert adapter(coerced).fetch_permissions() == set()
+
 
 def test_permission_probe_errors_fail_closed() -> None:
     client = FakeClient()
@@ -652,6 +656,20 @@ def test_a_withdrawal_switch_in_the_dashboard_restrictions_blocks() -> None:
     client.account_restrictions = {"enableReading": True, "enableWithdrawals": True}
 
     assert "withdraw" in adapter(client).fetch_permissions()
+
+
+def test_dashboard_restriction_strings_are_interpreted() -> None:
+    client = FakeClient()
+    client.fetch_permissions = None  # type: ignore[assignment]
+    client.account_restrictions = {
+        "enableReading": "true",
+        "enableWithdrawals": "true",
+        "enableSpotAndMarginTrading": "false",
+        "enableMargin": "TRUE",
+    }
+
+    permissions = adapter(client).fetch_permissions()
+    assert permissions == {"withdraw", "read", "margin"}
 
 
 def test_a_restrictions_probe_error_is_not_reported_as_unverifiable() -> None:
@@ -879,6 +897,15 @@ def test_server_time_errors_are_mapped() -> None:
     assert caught.value.code == "network_error"
 
 
+@pytest.mark.parametrize("value", ["123", True, 0, -1, float("nan"), float("inf")])
+def test_malformed_server_time_fails_closed(value: object) -> None:
+    client = FakeClient()
+    client.time_ms = value  # type: ignore[assignment]
+    with pytest.raises(ExchangeError) as caught:
+        adapter(client).server_time_ms()
+    assert caught.value.code == "bad_time"
+
+
 def test_the_constructor_can_build_the_real_client(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: dict[str, object] = {}
 
@@ -1041,6 +1068,8 @@ def test_build_adapter_rejects_an_unknown_exchange(
         {"bid": 1, "ask": 2, "last": 1, "timestamp": "not-a-time"},
         {"bid": 1, "ask": 2, "last": 1, "timestamp": "123"},
         {"bid": 1, "ask": 2, "last": 1, "timestamp": True},
+        {"bid": 1, "ask": 2, "last": 1, "timestamp": float("nan")},
+        {"bid": 1, "ask": 2, "last": 1, "timestamp": float("inf")},
     ],
 )
 def test_malformed_or_non_finite_tickers_fail_closed(raw: dict[str, object]) -> None:
@@ -1071,6 +1100,13 @@ def test_a_non_mapping_ticker_fails_closed() -> None:
         {"timestamp": "not-a-time"},
         {"timestamp": "123"},
         {"timestamp": True},
+        {"timestamp": float("nan")},
+        {"symbol": 123},
+        {"side": 123},
+        {"id": 123},
+        {"clientOrderId": 123},
+        {"status": 123},
+        {"status": ""},
     ],
 )
 def test_malformed_or_non_finite_order_numbers_fail_closed(
@@ -1080,7 +1116,7 @@ def test_malformed_or_non_finite_order_numbers_fail_closed(
     client.orders["ex-1"] = raw_order(**overrides)
     with pytest.raises(ExchangeError) as caught:
         adapter(client).fetch_order("ex-1", "BTC/USDT")
-    assert caught.value.code == "bad_order"
+    assert caught.value.code in {"bad_order", "unknown_order_status"}
 
 
 def test_a_non_mapping_order_fails_closed() -> None:

@@ -7,6 +7,7 @@ appear in an error message.
 
 from __future__ import annotations
 
+import math
 import os
 import re
 from decimal import Decimal
@@ -48,6 +49,17 @@ def _parse_decimal(value: Any, *, field: str, code: str) -> Decimal:
 
 def _optional_decimal(value: Any, *, field: str, code: str) -> Decimal | None:
     return None if value is None else _parse_decimal(value, field=field, code=code)
+
+
+def _timestamp_ms(value: Any, *, field: str, code: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ExchangeError(f"{field} is invalid", code=code)
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ExchangeError(f"{field} is invalid", code=code)
+    timestamp = int(value)
+    if timestamp <= 0:
+        raise ExchangeError(f"{field} must be positive", code=code)
+    return timestamp
 
 
 @runtime_checkable
@@ -105,13 +117,14 @@ class CcxtAdapter:
         if method is None:
             return None
         try:
-            return int(method())
+            raw = method()
         except Exception as exc:  # mapped below
             import ccxt
 
             if isinstance(exc, ccxt.NotSupported):
                 return None
             raise _map_error(exc, "fetch_time") from exc
+        return _timestamp_ms(raw, field="exchange server time", code="bad_time")
 
     def fetch_ticker(self, symbol: str) -> Ticker:
         try:
@@ -135,10 +148,10 @@ class CcxtAdapter:
         raw_timestamp = raw.get("timestamp")
         if raw_timestamp is None or raw_timestamp == "":
             at_ms = utc_now_ms()
-        elif isinstance(raw_timestamp, bool) or not isinstance(raw_timestamp, (int, float)):
-            raise ExchangeError(f"ticker for {symbol} has an invalid timestamp", code="bad_ticker")
         else:
-            at_ms = int(raw_timestamp)
+            at_ms = _timestamp_ms(
+                raw_timestamp, field=f"ticker for {symbol} timestamp", code="bad_ticker"
+            )
         bid = _optional_decimal(raw.get("bid"), field="ticker bid", code="bad_ticker")
         ask = _optional_decimal(raw.get("ask"), field="ticker ask", code="bad_ticker")
         last = _optional_decimal(raw.get("last"), field="ticker last", code="bad_ticker")
@@ -208,7 +221,9 @@ class CcxtAdapter:
         values = raw.get("permissions") if isinstance(raw, dict) else raw
         if not isinstance(values, (list, tuple, set)):
             return set()
-        return {str(value).lower() for value in values}
+        if any(not isinstance(value, str) or not value.strip() for value in values):
+            return set()
+        return {value.strip().lower() for value in values}
 
     def _dashboard_restrictions(self) -> dict[str, Any] | None:
         method = _restriction_method(self._client)
@@ -320,7 +335,10 @@ def _order_from_ccxt(
 ) -> ExchangeOrder:
     if not isinstance(raw, dict):
         raise ExchangeError("order payload is not a mapping", code="bad_order")
-    status_raw = str(raw.get("status") or "").lower()
+    status_value = raw.get("status")
+    if not isinstance(status_value, str) or not status_value.strip():
+        raise ExchangeError(f"unknown order status {status_value!r}", code="unknown_order_status")
+    status_raw = status_value.strip().lower()
     try:
         status = _STATUS[status_raw]
     except KeyError as exc:
@@ -329,9 +347,10 @@ def _order_from_ccxt(
         ) from exc
 
     info = raw.get("info")
-    raw_status = str(
-        (info.get("status") if isinstance(info, dict) else None) or raw.get("status") or ""
-    )
+    info_status = info.get("status") if isinstance(info, dict) else None
+    if info_status is not None and not isinstance(info_status, str):
+        raise ExchangeError("order info status is invalid", code="bad_order")
+    raw_status = info_status if isinstance(info_status, str) and info_status else status_value
 
     filled = _optional_decimal(raw.get("filled"), field="order filled", code="bad_order")
     if filled is None:
@@ -375,35 +394,41 @@ def _order_from_ccxt(
         )
     fee_currency = next(iter(fee_currencies)) if fee_currencies else None
 
-    exchange_order_id = str(raw.get("id") or "")
-    if not exchange_order_id:
+    exchange_order_id = raw.get("id")
+    if not isinstance(exchange_order_id, str) or not exchange_order_id.strip():
         raise ExchangeError("order has no exchange id", code="bad_order")
 
-    client_order_id = str(
-        raw.get("clientOrderId")
-        or (info.get("clientOrderId") if isinstance(info, dict) else None)
-        or fallback_client_id
-        or ""
-    )
-    if not client_order_id:
+    raw_client_id = raw.get("clientOrderId")
+    if raw_client_id is None or raw_client_id == "":
+        raw_client_id = info.get("clientOrderId") if isinstance(info, dict) else None
+    if raw_client_id is None or raw_client_id == "":
+        raw_client_id = fallback_client_id
+    if not isinstance(raw_client_id, str) or not raw_client_id.strip():
         raise ExchangeError("order has no client order id", code="bad_order")
+    client_order_id = raw_client_id
+
+    raw_symbol = raw.get("symbol")
+    if not isinstance(raw_symbol, str) or not raw_symbol.strip():
+        raise ExchangeError("order has no symbol", code="bad_order")
+    raw_side = raw.get("side")
+    if not isinstance(raw_side, str) or not raw_side.strip():
+        raise ExchangeError("order has no side", code="bad_order")
+    side = raw_side.strip().lower()
 
     timestamp_raw = raw.get("timestamp")
     if timestamp_raw is None:
         timestamp_raw = raw.get("lastTradeTimestamp")
     if timestamp_raw is None:
         updated_at_ms = utc_now_ms()
-    elif isinstance(timestamp_raw, bool) or not isinstance(timestamp_raw, (int, float)):
-        raise ExchangeError("order timestamp is invalid", code="bad_order")
     else:
-        updated_at_ms = int(timestamp_raw)
+        updated_at_ms = _timestamp_ms(timestamp_raw, field="order timestamp", code="bad_order")
 
     try:
         return ExchangeOrder(
             client_order_id=client_order_id,
             exchange_order_id=exchange_order_id,
-            symbol=str(raw.get("symbol") or ""),
-            side=str(raw.get("side") or ""),
+            symbol=raw_symbol,
+            side=side,
             status=status,
             quantity=amount,
             filled_quantity=filled,
@@ -590,13 +615,13 @@ def _permissions_from_restrictions(raw: Any) -> set[str]:
     if not isinstance(data, dict):
         data = raw if isinstance(raw, dict) else {}
     permissions: set[str] = set()
-    if data.get("enableWithdrawals") is True:
+    if _bool_from_restriction(data.get("enableWithdrawals")) is True:
         permissions.add("withdraw")
-    if data.get("enableReading") is True:
+    if _bool_from_restriction(data.get("enableReading")) is True:
         permissions.add("read")
-    if data.get("enableSpotAndMarginTrading") is True:
+    if _bool_from_restriction(data.get("enableSpotAndMarginTrading")) is True:
         permissions.add("spot-and-margin")
-    if data.get("enableMargin") is True:
+    if _bool_from_restriction(data.get("enableMargin")) is True:
         permissions.add("margin")
     return permissions
 
