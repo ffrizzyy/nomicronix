@@ -111,8 +111,8 @@ For each signal in file order:
 The outbox makes local delivery idempotent. A crash between the risk fill and
 the paper trade or outbox insert is auto-recovered on the next `tick` even
 without replaying the original signal, and is also recovered before resending a
-`pending` or `failed` row on replay. The stored pending-open payload, decision
-and approval must match the signal, the idempotent fill must produce a full risk
+`pending` or `failed` row on replay or bounded retry. The stored pending-open
+payload, decision and approval must match the signal, the idempotent fill must produce a full risk
 position, and any existing paper trade or outbox row must match; the missing
 risk fill, trade or `pending` outbox row is recreated, and recovery never sends
 directly -- the outbox retry or replay sends. Inconsistent stored state fails
@@ -125,8 +125,9 @@ moved, then closes the trade and removes the pending row atomically.
 ### Bounded outbox retries
 
 `retry` / `DeliveryService.retry_outbox(max_attempts=3, backoff_ms=1000)` scans
-`pending` and `failed` outbox rows in store order and resends each stored payload
-without re-checking risk. A failed attempt sleeps
+`pending` and `failed` outbox rows in store order, recovers any pending open
+for the row, and resends each stored payload without re-checking risk. A failed
+attempt sleeps
 `backoff_ms * 2^(attempt-1)` before the next attempt, capped at `max_attempts`
 per row; one row failing never stops later rows. `delivered` and `rejected` rows
 are skipped. After exhaustion the row stays `failed` with its last error and the

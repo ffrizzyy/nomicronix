@@ -964,6 +964,32 @@ def test_replay_after_a_crash_before_clearing_the_pending_open_recovers_it(
     assert len(harness.delivery_store.all_trades()) == 1
 
 
+def test_retry_outbox_recovers_a_pending_open_before_sending(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    signal = make_candidate()
+
+    def crash(signal_id: str) -> None:
+        raise RuntimeError("simulated crash before clearing the marker")
+
+    monkeypatch.setattr(harness.delivery_store, "delete_pending_open", crash)
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        harness.service.deliver(signal)
+    monkeypatch.undo()
+
+    assert len(harness.delivery_store.list_pending_opens()) == 1
+    outcomes = harness.service.retry_outbox(max_attempts=1)
+
+    assert [outcome.status for outcome in outcomes] == [DeliveryStatus.DELIVERED]
+    assert harness.delivery_store.list_pending_opens() == []
+    assert [item.signal_id for item in harness.sinks[0].sent] == [signal.signal_id]
+    assert harness.service.tick(
+        {"BTC/USDT": Decimal("105")}, now_ms=signal.created_at_ms + 60_000
+    ).still_open
+    assert len(harness.delivery_store.all_trades()) == 1
+    assert harness.risk.status(now_ms=signal.created_at_ms + 60_000).open_positions == 1
+
+
 def test_tick_fails_closed_on_a_corrupt_pending_open(harness: Harness) -> None:
     from nomicronix.signal_delivery.models import PendingOpen, StoreError
 

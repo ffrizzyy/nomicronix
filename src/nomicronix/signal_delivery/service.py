@@ -135,20 +135,22 @@ class DeliveryService:
             raise DeliveryError(f"delivery row disappeared for {record.signal_id}")
         return DeliveryOutcome(record=updated, action=action)
 
+    def _recover_pending_for_send(self, signal_id: str) -> None:
+        pending = self._store.get_pending_open(signal_id)
+        if pending is None:
+            return
+        now = self._clock()
+        last_mark_ms = self._risk.status(now_ms=now).last_mark_ms
+        if now < last_mark_ms:
+            raise StoreError(f"pending open {signal_id} cannot recover before the last risk mark")
+        self._recover_pending_open(pending, now=now)
+
     def deliver(self, signal: SignalCandidate, *, now_ms: int | None = None) -> DeliveryOutcome:
         existing = self._store.get_delivery(signal.signal_id)
         if existing is not None:
             if existing.status in {DeliveryStatus.DELIVERED, DeliveryStatus.REJECTED}:
                 return DeliveryOutcome(record=existing, action=DeliveryAction.SKIPPED)
-            pending = self._store.get_pending_open(signal.signal_id)
-            if pending is not None:
-                now = self._clock()
-                last_mark_ms = self._risk.status(now_ms=now).last_mark_ms
-                if now < last_mark_ms:
-                    raise StoreError(
-                        f"pending open {signal.signal_id} cannot recover before the last risk mark"
-                    )
-                self._recover_pending_open(pending, now=now)
+            self._recover_pending_for_send(signal.signal_id)
             return self._send(existing, DeliveryAction.RETRIED)
 
         clock_ms = self._clock()
@@ -474,6 +476,7 @@ class DeliveryService:
         for record in self._store.all_deliveries():
             if record.status not in {DeliveryStatus.PENDING, DeliveryStatus.FAILED}:
                 continue
+            self._recover_pending_for_send(record.signal_id)
             attempts = 0
             while attempts < max_attempts:
                 attempts += 1

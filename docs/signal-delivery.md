@@ -122,9 +122,9 @@ that was already committed.
 
 If a crash lands between the risk fill and the outbox insert, the next `tick`
 recovers from the `pending_opens` intent even if the original signal file is
-never replayed; replaying a `pending` or `failed` row recovers the same way
-before resending. Recovery never invents state: the stored pending-open payload,
-decision and approval must match the signal (symbol, stop, target, quantity,
+never replayed; replaying or retrying a `pending` or `failed` row recovers the
+same way before resending. Recovery never invents state: the stored pending-open
+payload, decision and approval must match the signal (symbol, stop, target, quantity,
 notional), the idempotent fill must resolve to one full risk position, and any
 existing paper trade or outbox row must match the same levels. Only then is the
 missing risk fill, paper trade or `pending` outbox row recreated; recovery
@@ -139,8 +139,9 @@ transaction, and risk and paper P&L stay aligned.
 ### Bounded retries
 
 `retry` (or `DeliveryService.retry_outbox(max_attempts=3, backoff_ms=1000)`)
-scans `pending` and `failed` outbox rows in store order and resends each stored
-payload without re-checking risk. A failed attempt sleeps
+scans `pending` and `failed` outbox rows in store order, recovers any pending
+open for the row, and resends each stored payload without re-checking risk. A
+failed attempt sleeps
 `backoff_ms * 2^(attempt-1)` before the next attempt, up to `max_attempts` per
 row; one row failing never stops later rows. `delivered` and `rejected` rows are
 skipped. After exhaustion the row stays `failed` with its last error and the CLI
