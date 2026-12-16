@@ -87,27 +87,36 @@ def reconcile(
     submitted = store.list_intents([IntentState.SUBMITTED])
     for intent in submitted:
         if intent.exchange_order_id is None:
-            matched_open = open_by_client.get(intent.intent_id)
-            if matched_open is None:
+            matched_order = open_by_client.get(intent.intent_id)
+            if matched_order is None:
+                try:
+                    matched_order = adapter.fetch_order_by_client_id(
+                        intent.symbol, intent.intent_id
+                    )
+                except ExchangeError as exc:
+                    if exc.code != "unknown_order":
+                        raise
+                    matched_order = None
+            if matched_order is None:
                 missing.append(intent.intent_id)
                 detail.append(f"missing_order: {intent.intent_id} has no exchange order id")
                 continue
-            mismatch = _order_mismatch(intent, matched_open)
+            mismatch = _order_mismatch(intent, matched_order)
             if mismatch is not None:
                 mismatched.append(intent.intent_id)
                 detail.append(f"mismatched_order: {intent.intent_id} {mismatch}")
                 continue
             store.update_intent(
                 intent.intent_id,
-                exchange_order_id=matched_open.exchange_order_id,
+                exchange_order_id=matched_order.exchange_order_id,
                 event=OrderEvent(
                     intent.intent_id,
                     EventType.RECONCILED,
                     now_ms,
-                    {"attached_exchange_order_id": matched_open.exchange_order_id},
+                    {"attached_exchange_order_id": matched_order.exchange_order_id},
                 ),
             )
-            apply_snapshot(intent, matched_open)
+            apply_snapshot(intent, matched_order)
             continue
         try:
             order = adapter.fetch_order(intent.exchange_order_id, intent.symbol)

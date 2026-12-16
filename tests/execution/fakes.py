@@ -209,6 +209,17 @@ class FakeAdapter:
             self.by_exchange_id[order_id] = current
         return current
 
+    def fetch_order_by_client_id(self, symbol: str, client_order_id: str) -> ExchangeOrder:
+        self.private_calls.append(f"fetch_order_by_client_id:{client_order_id}")
+        self._fail("fetch_order_by_client_id")
+        order = self.orders.get(client_order_id)
+        if order is None or order.symbol != symbol:
+            raise ExchangeError(
+                f"unknown exchange order for client id {client_order_id}",
+                code="unknown_order",
+            )
+        return order
+
     def cancel_order(self, order_id: str, symbol: str) -> ExchangeOrder:
         self.private_calls.append(f"cancel_order:{order_id}")
         self._fail("cancel_order")

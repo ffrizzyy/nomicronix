@@ -64,6 +64,8 @@ class ExchangeAdapter(Protocol):
 
     def fetch_order(self, order_id: str, symbol: str) -> ExchangeOrder: ...
 
+    def fetch_order_by_client_id(self, symbol: str, client_order_id: str) -> ExchangeOrder: ...
+
     def cancel_order(self, order_id: str, symbol: str) -> ExchangeOrder: ...
 
     def open_orders(self, symbol: str | None = None) -> list[ExchangeOrder]: ...
@@ -232,6 +234,13 @@ class CcxtAdapter:
             raise _map_error(exc, "fetch_order") from exc
         return _order_from_ccxt(raw)
 
+    def fetch_order_by_client_id(self, symbol: str, client_order_id: str) -> ExchangeOrder:
+        try:
+            raw = self._client.fetch_order(None, symbol, {"origClientOrderId": client_order_id})
+        except Exception as exc:
+            raise _map_error(exc, "fetch_order_by_client_id") from exc
+        return _order_from_ccxt(raw)
+
     def cancel_order(self, order_id: str, symbol: str) -> ExchangeOrder:
         try:
             raw = self._client.cancel_order(order_id, symbol)
@@ -349,7 +358,9 @@ def _order_from_ccxt(
 def _map_error(exc: Exception, operation: str) -> ExchangeError:
     import ccxt
 
-    if isinstance(exc, ccxt.RateLimitExceeded):
+    if isinstance(exc, ccxt.OrderNotFound):
+        code = "unknown_order"
+    elif isinstance(exc, ccxt.RateLimitExceeded):
         code = "rate_limit"
     elif isinstance(exc, ccxt.NetworkError):
         code = "network_error"

@@ -263,10 +263,11 @@ usable filter, submission is refused and the intent stays awaiting approval.
    quantity reaches ccxt as an exact decimal string (never through `float`), so
    no precision is lost between `Decimal` sizing and the order request.
 4. It polls until terminal or `order_timeout_ms`. A timeout leaves the intent
-   `submitted`; `reconcile` then matches it by client id, attaches the exchange
-   order id when it can, applies the exchange snapshot to the journal and risk
-   book, and otherwise reports it as missing for the owner to resolve. Nothing
-   is ever auto-resubmitted.
+   `submitted`; `reconcile` then matches it by client id, checking open orders
+   first and then querying the exchange by client order id, attaches the
+   exchange order id when it can, applies the exchange snapshot to the journal
+   and risk book, and otherwise reports it as missing for the owner to resolve.
+   Nothing is ever auto-resubmitted.
 5. Exchange fills are aggregated and reported to `RiskService.record_fill` as
    one increment per exchange update. Each increment carries a deterministic
    fill key, so replaying the same exchange update after a crash is a no-op. A
@@ -300,15 +301,18 @@ by the exchange order id so sequential partial flatten attempts stay distinct.
 
 1. Fetch every open order and all balances.
 2. Match each local `submitted` intent to its exchange order by exchange id, or
-   by client id when a submit outcome is unknown. A match attaches the exchange
-   order id and journals a `reconciled` event. The exchange snapshot is applied
-   through `FillReporter`: partial fills are reported once by increment, and a
-   terminal snapshot drives `filled`, `canceled`, `rejected` or `failed` and
-   expires any canceled remainder. The order must agree with the intent on
-   client id, symbol, side, quantity and exchange id; otherwise it is not applied.
+   by client id when a submit outcome is unknown. The open-order list is checked
+   first, then the exchange is queried by client order id so an order that filled
+   before its exchange id was journaled is recovered instead of staying missing.
+   A match attaches the exchange order id and journals a `reconciled` event. The
+   exchange snapshot is applied through `FillReporter`: partial fills are
+   reported once by increment, and a terminal snapshot drives `filled`,
+   `canceled`, `rejected` or `failed` and expires any canceled remainder. The
+   order must agree with the intent on client id, symbol, side, quantity and
+   exchange id; otherwise it is not applied.
 3. Report:
-   - `missing_orders`: a local submitted intent with no visible exchange order
-     (including an unconfirmed intent that is not in the open-order list);
+   - `missing_orders`: a local submitted intent with no exchange order found by
+     exchange id, open-order list or client-order-id lookup;
    - `unknown_orders`: an open exchange order with no local submitted intent;
    - `mismatched_orders`: an exchange order whose identity, side or quantity
      disagrees with the local intent, or a snapshot the risk book refuses;
@@ -354,9 +358,10 @@ The opt-in contract test reads a public ticker and cannot place an order.
   because it only reduces exposure: it caps and rounds the sell quantity down
   to the exchange step/max and skips dust or below-minimum-notional sells with
   journaled reasons.
-- `reconcile` validates and applies visible exchange snapshots, including
-  terminal fills and cancels. An unknown non-open outcome stays manual and is
-  never auto-resubmitted.
+- `reconcile` validates and applies exchange snapshots, including terminal
+  fills and cancels, recovering an unconfirmed order by client order id. An order
+  the exchange cannot find by exchange id or client order id stays missing and
+  manual, and nothing is ever auto-resubmitted.
 - Fill reporting to `risk-engine` and the execution journal use separate SQLite
   transactions. The durable fill key makes a replay safe, but the two writes
   remain separate commits.

@@ -161,10 +161,11 @@ These are the reason the module exists. Each is enforced, not documented away.
    created the signal; the slippage ceiling, not the order type, is the control.
 5. Poll until the order is terminal (`closed`, `canceled`, `rejected`,
    `expired`) or the configured timeout elapses. A timeout leaves the intent
-   `submitted`; `reconcile` attaches the exchange order id when the order is
-   visible, applies the validated snapshot (partial fills and terminal
-   fill/cancel) through the fill reporter, and otherwise reports it as missing
-   for the owner to resolve. Never resubmit automatically.
+   `submitted`; `reconcile` attaches the exchange order id by open-order or
+   client-order-id lookup when the order is visible, applies the validated
+   snapshot (partial fills and terminal fill/cancel) through the fill reporter,
+   and otherwise reports it as missing for the owner to resolve. Never resubmit
+   automatically.
 6. Aggregate fills and call `RiskService.record_fill` once per observed exchange
    increment with the filled quantity, average price and summed fee.
 7. Journal the terminal event and print a deterministic summary.
@@ -241,6 +242,9 @@ class ExchangeAdapter(Protocol):
         self, symbol: str, side: str, quantity: Decimal, client_order_id: str
     ) -> ExchangeOrder: ...
     def fetch_order(self, order_id: str, symbol: str) -> ExchangeOrder: ...
+    def fetch_order_by_client_id(
+        self, symbol: str, client_order_id: str
+    ) -> ExchangeOrder: ...
     def cancel_order(self, order_id: str, symbol: str) -> ExchangeOrder: ...
     def open_orders(self, symbol: str | None = None) -> list[ExchangeOrder]: ...
     def balances(self) -> dict[str, Decimal]: ...
@@ -258,6 +262,9 @@ class ExchangeAdapter(Protocol):
   validates the approved quantity and current ask without quantizing.
 - `fetch_ticker` rejects a missing, non-positive or inverted bid/ask/last with
   `bad_ticker`, so callers only ever see a validated positive quote.
+- `fetch_order_by_client_id` queries `origClientOrderId` and maps `OrderNotFound`
+  to `unknown_order`; reconciliation uses it to recover a terminal order whose
+  exchange id was not journaled.
 - `RiskStateStore(..., readonly=True)` opens an existing risk database with
   SQLite `mode=ro` and no schema or migration writes; `preflight` uses it to read
   `RiskService.status()` without mutating the risk book.
@@ -397,8 +404,10 @@ open positions through the read-only `RiskService.positions()` and
 
 1. Fetch open orders and balances from the exchange.
 2. Match every local `submitted` intent with an exchange order by exchange id or
-   client id. Validate client id, symbol, side, quantity and exchange id before
-   applying a snapshot. Set the exchange order id when attaching by client id.
+   client id, checking open orders first and then querying by client order id
+   when unconfirmed. Validate client id, symbol, side, quantity and exchange id
+   before applying a snapshot. Set the exchange order id when attaching by client
+   id.
 3. Apply matched snapshots through `FillReporter`: partial fills are reported
    once by increment, and a terminal snapshot drives `filled`, `canceled`,
    `rejected` or `failed` and expires a canceled remainder.

@@ -302,26 +302,56 @@ def test_an_order_mismatch_is_reported_and_not_applied(overrides: dict[str, str]
         harness.close()
 
 
-def test_an_unconfirmed_intent_not_visible_as_open_stays_missing() -> None:
+def test_an_unconfirmed_filled_intent_is_recovered_by_client_id() -> None:
     harness = build(config=live_config())
     try:
-        intent = make_intent(signal_id="sig-unconfirmed", state=IntentState.SUBMITTED)
-        harness.store.create_intent(intent)
+        signal = make_candidate()
+        intent = harness.service.shadow(signal, now_ms=signal.created_at_ms)
+        harness.store.update_intent(intent.intent_id, state=IntentState.SUBMITTED)
         order = make_order(
             client_order_id=intent.intent_id,
             exchange_order_id="ex-late",
             status=OrderStatus.CLOSED,
-            filled_quantity="1",
+            quantity=str(intent.quantity),
+            filled_quantity=str(intent.quantity),
             average_price="100",
             raw_status="FILLED",
         )
         harness.adapter.orders[intent.intent_id] = order
         harness.adapter.by_exchange_id["ex-late"] = order
+        harness.adapter.balance_map = {
+            "BTC": intent.quantity,
+            "USDT": Decimal("900"),
+        }
+
+        report = harness.service.reconcile()
+
+        assert report.clean is True
+        assert report.matched == (intent.intent_id,)
+        stored = harness.store.get_intent(intent.intent_id)
+        assert stored is not None
+        assert stored.exchange_order_id == "ex-late"
+        assert stored.state is IntentState.FILLED
+        positions = harness.risk.positions()
+        assert len(positions) == 1
+        assert positions[0].quantity == intent.quantity
+        events = harness.store.events_for(intent.intent_id)
+        assert any(event.payload.get("attached_exchange_order_id") == "ex-late" for event in events)
+    finally:
+        harness.close()
+
+
+def test_an_unconfirmed_intent_missing_at_the_exchange_is_reported() -> None:
+    harness = build(config=live_config())
+    try:
+        intent = make_intent(signal_id="sig-unconfirmed", state=IntentState.SUBMITTED)
+        harness.store.create_intent(intent)
 
         report = harness.service.reconcile()
 
         assert report.clean is False
         assert report.missing_orders == (intent.intent_id,)
+        assert "fetch_order_by_client_id:nx-" in " ".join(harness.adapter.private_calls)
     finally:
         harness.close()
 

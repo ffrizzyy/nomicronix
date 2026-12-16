@@ -119,9 +119,22 @@ class FakeClient:
         self.orders["ex-1"] = order
         return order
 
-    def fetch_order(self, order_id: str, symbol: str) -> dict[str, object]:
+    def fetch_order(
+        self,
+        order_id: str | None,
+        symbol: str,
+        params: dict[str, str] | None = None,
+    ) -> dict[str, object]:
         self._raise("fetch_order")
-        self.calls.append(("fetch_order", order_id, symbol))
+        self.calls.append(("fetch_order", order_id, symbol, params))
+        if order_id is None:
+            client_id = (params or {}).get("origClientOrderId")
+            for order in self.orders.values():
+                if order.get("clientOrderId") == client_id and order.get("symbol") == symbol:
+                    return order
+            raise ccxt.OrderNotFound("order does not exist")
+        if order_id not in self.orders:
+            raise ccxt.OrderNotFound("order does not exist")
         return self.orders[order_id]
 
     def cancel_order(self, order_id: str, symbol: str) -> dict[str, object]:
@@ -393,6 +406,33 @@ def test_an_unknown_status_fails_closed() -> None:
     assert caught.value.code == "unknown_order_status"
 
 
+def test_fetch_order_by_client_id_queries_orig_client_order_id() -> None:
+    client = FakeClient()
+    client.orders["ex-1"] = raw_order(clientOrderId="nx-sig-1")
+
+    order = adapter(client).fetch_order_by_client_id("BTC/USDT", "nx-sig-1")
+
+    assert order.exchange_order_id == "ex-1"
+    assert order.client_order_id == "nx-sig-1"
+    assert client.calls[-1] == (
+        "fetch_order",
+        None,
+        "BTC/USDT",
+        {"origClientOrderId": "nx-sig-1"},
+    )
+
+
+def test_unknown_orders_map_to_a_stable_code() -> None:
+    client = FakeClient()
+    with pytest.raises(ExchangeError) as caught:
+        adapter(client).fetch_order_by_client_id("BTC/USDT", "nx-missing")
+    assert caught.value.code == "unknown_order"
+
+    with pytest.raises(ExchangeError) as caught:
+        adapter(client).fetch_order("ex-missing", "BTC/USDT")
+    assert caught.value.code == "unknown_order"
+
+
 def test_network_errors_map_to_a_stable_code() -> None:
     client = FakeClient()
     client.raise_on["fetch_ticker"] = ccxt.NetworkError("socket closed")
@@ -643,6 +683,7 @@ def test_every_adapter_operation_maps_network_errors() -> None:
     exchange = adapter(client)
     for call in (
         lambda: exchange.fetch_order("ex-1", "BTC/USDT"),
+        lambda: exchange.fetch_order_by_client_id("BTC/USDT", "nx-sig-1"),
         lambda: exchange.cancel_order("ex-1", "BTC/USDT"),
         lambda: exchange.open_orders(),
         lambda: exchange.balances(),
