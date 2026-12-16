@@ -36,6 +36,11 @@ def _check_positive(name: str, value: float) -> None:
         raise ValueError(f"{name} must be finite and positive")
 
 
+def _check_positive_int(name: str, value: int) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"{name} must be a positive integer")
+
+
 @dataclass(frozen=True, slots=True)
 class SmaCross:
     """Long when the fast simple moving average crosses above the slow one.
@@ -55,12 +60,11 @@ class SmaCross:
     strategy_id = "sma-cross"
 
     def __post_init__(self) -> None:
-        if self.fast < 1:
-            raise ValueError("fast must be at least 1")
+        _check_positive_int("fast", self.fast)
+        _check_positive_int("slow", self.slow)
+        _check_positive_int("atr_period", self.atr_period)
         if self.slow <= self.fast:
             raise ValueError("slow must be greater than fast")
-        if self.atr_period < 1:
-            raise ValueError("atr_period must be at least 1")
         _check_positive("stop_atr", self.stop_atr)
         _check_positive("target_rr", self.target_rr)
         validate_confidence(self.confidence)
@@ -132,10 +136,8 @@ class DonchianBreakout:
     strategy_id = "donchian-breakout"
 
     def __post_init__(self) -> None:
-        if self.entry_period < 1:
-            raise ValueError("entry_period must be at least 1")
-        if self.atr_period < 1:
-            raise ValueError("atr_period must be at least 1")
+        _check_positive_int("entry_period", self.entry_period)
+        _check_positive_int("atr_period", self.atr_period)
         _check_positive("stop_atr", self.stop_atr)
         _check_positive("target_rr", self.target_rr)
         validate_confidence(self.confidence)

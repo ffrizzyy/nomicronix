@@ -234,3 +234,23 @@ def test_gap_in_data_returns_one(tmp_path: Path, capsys: pytest.CaptureFixture[s
 
     assert main(["scan", *base_args(db), "--strategy", FIXED]) == 1
     assert "gaps" in capsys.readouterr().err
+
+
+def test_float_param_for_an_integer_field_returns_two(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = build_db(tmp_path / "market.sqlite")
+    args = [
+        "scan",
+        *base_args(db),
+        "--strategy",
+        "nomicronix.strategy_engine.proposers:SmaCross",
+        "--param",
+        "fast=2.0",
+        "--param",
+        "slow=3",
+        "--param",
+        "atr_period=2",
+    ]
+    assert main(args) == 2
+    assert "strategy error:" in capsys.readouterr().err
