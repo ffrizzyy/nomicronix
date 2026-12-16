@@ -135,6 +135,7 @@ def test_a_partial_flatten_leaves_the_remainder_open() -> None:
                 exchange_order_id="ex-flat-2",
                 side="sell",
                 status=OrderStatus.CLOSED,
+                quantity="0.5",
                 filled_quantity="0.5",
                 average_price="90",
                 raw_status="FILLED",
@@ -1190,6 +1191,202 @@ def test_a_recovered_order_with_the_wrong_side_is_refused(monkeypatch) -> None:
 
         assert len(blocked.errors) == 1
         assert blocked.errors[0].stage == "recover"
+        assert blocked.errors[0].code == "wrong_order"
+        assert blocked.skipped_reasons == ((signal.signal_id, "recovery_failed"),)
+        assert len(harness.risk.positions()) == 1
+    finally:
+        harness.close()
+
+
+def test_a_cancel_snapshot_with_a_wrong_identity_is_not_applied() -> None:
+    harness = build(config=live_config(order_timeout_ms=3, poll_interval_ms=1))
+    try:
+        signal = make_candidate()
+        intent = harness.service.shadow(signal, now_ms=NOW_MS)
+        open_order = make_order(
+            client_order_id=intent.intent_id,
+            exchange_order_id="ex-open",
+            status=OrderStatus.OPEN,
+            raw_status="NEW",
+        )
+        harness.adapter.queue(intent.intent_id, open_order)
+        harness.service.submit(intent.intent_id, "PLACE ORDER", live=True)
+
+        def cancel_order(order_id: str, symbol: str):
+            return make_order(
+                client_order_id="nx-stranger",
+                exchange_order_id=order_id,
+                symbol=symbol,
+                side="buy",
+                status=OrderStatus.CANCELED,
+                quantity="1",
+                raw_status="CANCELED",
+            )
+
+        harness.adapter.cancel_order = cancel_order  # type: ignore[method-assign]
+        flattened = harness.service.flatten("FLATTEN NOW")
+
+        assert flattened.canceled == ()
+        assert len(flattened.errors) == 1
+        assert flattened.errors[0].stage == "cancel_apply"
+        assert flattened.errors[0].code == "wrong_order"
+        stored = harness.store.get_intent(intent.intent_id)
+        assert stored is not None and stored.state is IntentState.SUBMITTED
+    finally:
+        harness.close()
+
+
+def test_a_poll_snapshot_for_a_different_order_is_not_used() -> None:
+    harness, signal, _ = filled_harness()
+    try:
+        client_id = intent_id_for(f"flatten:{signal.signal_id}:0")
+        harness.adapter.queue(
+            client_id,
+            make_order(
+                client_order_id=client_id,
+                exchange_order_id="ex-poll-wrong",
+                side="sell",
+                status=OrderStatus.OPEN,
+                raw_status="PARTIALLY_FILLED",
+            ),
+            make_order(
+                client_order_id="nx-stranger",
+                exchange_order_id="ex-poll-wrong",
+                side="sell",
+                status=OrderStatus.CLOSED,
+                quantity="1",
+                filled_quantity="1",
+                average_price="100",
+                raw_status="FILLED",
+            ),
+        )
+
+        flattened = harness.service.flatten("FLATTEN NOW")
+
+        assert flattened.closed == ()
+        assert len(flattened.errors) == 1
+        assert flattened.errors[0].stage == "poll"
+        assert flattened.errors[0].code == "wrong_order"
+        assert len(harness.risk.positions()) == 1
+        assert "cancel_order:ex-poll-wrong" not in harness.adapter.private_calls
+    finally:
+        harness.close()
+
+
+def test_a_flatten_order_with_the_wrong_quantity_is_rejected() -> None:
+    harness, signal, _ = filled_harness()
+    try:
+        client_id = intent_id_for(f"flatten:{signal.signal_id}:0")
+        harness.adapter.queue(
+            client_id,
+            make_order(
+                client_order_id=client_id,
+                exchange_order_id="ex-wrong-qty",
+                side="sell",
+                status=OrderStatus.CLOSED,
+                quantity="2",
+                filled_quantity="0.5",
+                average_price="100",
+                raw_status="FILLED",
+            ),
+        )
+
+        flattened = harness.service.flatten("FLATTEN NOW")
+
+        assert flattened.closed == ()
+        assert len(flattened.errors) == 1
+        assert flattened.errors[0].stage == "sell"
+        assert flattened.errors[0].code == "wrong_order"
+        assert len(harness.risk.positions()) == 1
+    finally:
+        harness.close()
+
+
+def test_a_recovered_order_with_the_wrong_quantity_is_refused_without_canceling(
+    monkeypatch,
+) -> None:
+    harness, signal, _ = filled_harness()
+    try:
+        client_id = intent_id_for(f"flatten:{signal.signal_id}:0")
+
+        def crash(*args: object, **kwargs: object) -> object:
+            raise RuntimeError("simulated crash before the exchange call")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(harness.adapter, "create_market_order", crash)
+            with pytest.raises(RuntimeError, match="simulated crash"):
+                harness.service.flatten("FLATTEN NOW")
+
+        wrong = make_order(
+            client_order_id=client_id,
+            exchange_order_id="ex-recovered-wrong-qty",
+            side="sell",
+            status=OrderStatus.OPEN,
+            quantity="2",
+            filled_quantity="0.5",
+            average_price="100",
+            raw_status="PARTIALLY_FILLED",
+        )
+        harness.adapter.orders[client_id] = wrong
+        harness.adapter.by_exchange_id[wrong.exchange_order_id] = wrong
+        harness.adapter.open_orders = lambda symbol=None: []  # type: ignore[method-assign]
+
+        blocked = harness.service.flatten("FLATTEN NOW")
+
+        assert blocked.closed == ()
+        assert len(blocked.errors) == 1
+        assert blocked.errors[0].stage == "recover"
+        assert blocked.errors[0].code == "wrong_order"
+        assert blocked.skipped_reasons == ((signal.signal_id, "recovery_failed"),)
+        assert "cancel_order:ex-recovered-wrong-qty" not in harness.adapter.private_calls
+        assert len(harness.risk.positions()) == 1
+    finally:
+        harness.close()
+
+
+def test_a_recovery_cancel_snapshot_for_another_order_is_refused(monkeypatch) -> None:
+    harness, signal, _ = filled_harness()
+    try:
+        client_id = intent_id_for(f"flatten:{signal.signal_id}:0")
+        open_order = make_order(
+            client_order_id=client_id,
+            exchange_order_id="ex-recover-cancel",
+            side="sell",
+            status=OrderStatus.OPEN,
+            filled_quantity="0.4",
+            average_price="100",
+            raw_status="PARTIALLY_FILLED",
+        )
+        harness.adapter.queue(client_id, open_order)
+
+        def crash(*args: object, **kwargs: object) -> object:
+            raise RuntimeError("simulated crash while polling")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(harness.adapter, "fetch_order", crash)
+            with pytest.raises(RuntimeError, match="simulated crash"):
+                harness.service.flatten("FLATTEN NOW")
+
+        def cancel_order(order_id: str, symbol: str):
+            return make_order(
+                client_order_id=client_id,
+                exchange_order_id="ex-other",
+                symbol=symbol,
+                side="sell",
+                status=OrderStatus.CANCELED,
+                quantity="1",
+                filled_quantity="0.4",
+                average_price="100",
+                raw_status="CANCELED",
+            )
+
+        harness.adapter.cancel_order = cancel_order  # type: ignore[method-assign]
+        harness.adapter.open_orders = lambda symbol=None: []  # type: ignore[method-assign]
+        blocked = harness.service.flatten("FLATTEN NOW")
+
+        assert blocked.closed == ()
+        assert len(blocked.errors) == 1
+        assert blocked.errors[0].stage == "recover_cancel"
         assert blocked.errors[0].code == "wrong_order"
         assert blocked.skipped_reasons == ((signal.signal_id, "recovery_failed"),)
         assert len(harness.risk.positions()) == 1

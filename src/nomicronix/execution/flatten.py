@@ -113,6 +113,46 @@ def _signal_id_for_event(
     return None
 
 
+def _event_positive_decimal(payload: dict[str, object], key: str) -> Decimal:
+    raw = payload.get(key)
+    if not isinstance(raw, str):
+        raise ExchangeError(f"flatten sell event has an invalid {key}", code="bad_event")
+    try:
+        value = Decimal(raw)
+    except ArithmeticError as exc:
+        raise ExchangeError(f"flatten sell event has an invalid {key}", code="bad_event") from exc
+    if not value.is_finite() or value <= 0:
+        raise ExchangeError(f"flatten sell event has a non-positive {key}", code="bad_event")
+    return value
+
+
+def _validate_order_identity(
+    order: ExchangeOrder,
+    *,
+    client_order_id: str,
+    exchange_order_id: str | None,
+    symbol: str,
+    side: str,
+    context: str,
+) -> None:
+    if order.client_order_id != client_order_id:
+        raise ExchangeError(f"{context} does not belong to this attempt", code="wrong_order")
+    if exchange_order_id is not None and order.exchange_order_id != exchange_order_id:
+        raise ExchangeError(f"{context} exchange id does not match the attempt", code="wrong_order")
+    if order.symbol != symbol:
+        raise ExchangeError(f"{context} symbol does not match the position", code="wrong_order")
+    if order.side != side:
+        raise ExchangeError(f"{context} side {order.side!r} is not {side}", code="wrong_order")
+
+
+def _validate_order_quantity(order: ExchangeOrder, expected: Decimal, *, context: str) -> None:
+    if order.quantity != expected:
+        raise ExchangeError(
+            f"{context} quantity {order.quantity} does not match the attempt quantity {expected}",
+            code="wrong_order",
+        )
+
+
 def _recover_flatten_sells(
     risk: RiskService,
     store: ExecutionStore,
@@ -131,10 +171,12 @@ def _recover_flatten_sells(
     """
     blocked: set[str] = set()
     for event in _unresolved_sell_events(store):
-        client_order_id = str(event.payload.get("client_order_id") or "")
+        raw_client_id = event.payload.get("client_order_id")
+        client_order_id = raw_client_id if isinstance(raw_client_id, str) else ""
         positions = risk.positions(now_ms=now)
         signal_id = _signal_id_for_event(store, event, positions)
-        symbol = str(event.payload.get("symbol") or "")
+        raw_symbol = event.payload.get("symbol")
+        symbol = raw_symbol if isinstance(raw_symbol, str) else ""
         if signal_id is None:
             _error(
                 store,
@@ -165,6 +207,22 @@ def _recover_flatten_sells(
                 exc=ExchangeError(
                     "flatten sell event has no client order id or symbol", code="bad_event"
                 ),
+                payload={"client_order_id": client_order_id, "symbol": symbol},
+            )
+            blocked.add(signal_id)
+            continue
+
+        try:
+            expected_quantity = _event_positive_decimal(event.payload, "quantity")
+        except ExchangeError as exc:
+            _error(
+                store,
+                now,
+                errors,
+                event_intent_id=event_intent_id,
+                subject=signal_id,
+                stage="recover",
+                exc=exc,
                 payload={"client_order_id": client_order_id, "symbol": symbol},
             )
             blocked.add(signal_id)
@@ -205,9 +263,71 @@ def _recover_flatten_sells(
             blocked.add(signal_id)
             continue
 
+        try:
+            _validate_order_identity(
+                order,
+                client_order_id=client_order_id,
+                exchange_order_id=None,
+                symbol=symbol,
+                side="sell",
+                context="recovered flatten order",
+            )
+            if order.status is OrderStatus.OPEN:
+                _validate_order_quantity(
+                    order, expected_quantity, context="recovered flatten order"
+                )
+        except ExchangeError as exc:
+            _error(
+                store,
+                now,
+                errors,
+                event_intent_id=event_intent_id,
+                subject=signal_id,
+                stage="recover",
+                exc=exc,
+                payload={
+                    "client_order_id": client_order_id,
+                    "exchange_order_id": order.exchange_order_id,
+                    "symbol": symbol,
+                    "status": str(order.status),
+                    "filled_quantity": str(order.filled_quantity),
+                },
+            )
+            blocked.add(signal_id)
+            continue
+
         if order.status is OrderStatus.OPEN:
             try:
                 canceled = adapter.cancel_order(order.exchange_order_id, order.symbol)
+            except ExchangeError as exc:
+                _error(
+                    store,
+                    now,
+                    errors,
+                    event_intent_id=event_intent_id,
+                    subject=signal_id,
+                    stage="recover_cancel",
+                    exc=exc,
+                    payload={
+                        "client_order_id": client_order_id,
+                        "exchange_order_id": order.exchange_order_id,
+                        "symbol": symbol,
+                    },
+                )
+                blocked.add(signal_id)
+                continue
+            try:
+                _validate_order_identity(
+                    canceled,
+                    client_order_id=client_order_id,
+                    exchange_order_id=order.exchange_order_id,
+                    symbol=symbol,
+                    side="sell",
+                    context="recovered flatten order",
+                )
+                _validate_order_quantity(
+                    canceled, expected_quantity, context="recovered flatten order"
+                )
             except ExchangeError as exc:
                 _error(
                     store,
@@ -248,21 +368,14 @@ def _recover_flatten_sells(
             order = canceled
 
         try:
-            if order.client_order_id != client_order_id:
-                raise ExchangeError(
-                    "recovered flatten order does not belong to this attempt",
-                    code="wrong_order",
-                )
-            if order.symbol != symbol:
-                raise ExchangeError(
-                    "recovered flatten order symbol does not match the position",
-                    code="wrong_order",
-                )
-            if order.side != "sell":
-                raise ExchangeError(
-                    f"recovered flatten order side {order.side!r} is not sell",
-                    code="wrong_order",
-                )
+            _validate_order_identity(
+                order,
+                client_order_id=client_order_id,
+                exchange_order_id=None,
+                symbol=symbol,
+                side="sell",
+                context="recovered flatten order",
+            )
             filled = order.filled_quantity
             quote_fee, base_fee = split_fee(order)
             if filled == 0 and (quote_fee > 0 or base_fee > 0):
@@ -278,6 +391,7 @@ def _recover_flatten_sells(
                     "recovered flatten sell filled more than the open position",
                     code="overfilled",
                 )
+            _validate_order_quantity(order, expected_quantity, context="recovered flatten order")
             if filled > 0:
                 if order.average_price is None:
                     raise ExchangeError(
@@ -306,18 +420,7 @@ def _recover_flatten_sells(
                     ) from exc
             requested_raw = event.payload.get("requested_quantity")
             if requested_raw is not None:
-                try:
-                    requested = Decimal(str(requested_raw))
-                except (ArithmeticError, ValueError) as exc:
-                    raise ExchangeError(
-                        "flatten sell event has an invalid requested quantity",
-                        code="bad_event",
-                    ) from exc
-                if not requested.is_finite() or requested <= 0:
-                    raise ExchangeError(
-                        "flatten sell event has a non-positive requested quantity",
-                        code="bad_event",
-                    )
+                requested = _event_positive_decimal(event.payload, "requested_quantity")
             elif position is not None:
                 requested = position.quantity
             else:
@@ -413,11 +516,27 @@ def _poll(
     order: ExchangeOrder,
     config: ExecutionConfig,
     *,
+    client_order_id: str,
+    symbol: str,
+    quantity: Decimal,
     clock: Callable[[], int],
     sleep: Callable[[float], None],
 ) -> tuple[ExchangeOrder, bool]:
     deadline = clock() + config.order_timeout_ms
     max_attempts = max(1, config.order_timeout_ms // config.poll_interval_ms)
+    exchange_order_id = order.exchange_order_id
+
+    def validate(snapshot: ExchangeOrder) -> None:
+        _validate_order_identity(
+            snapshot,
+            client_order_id=client_order_id,
+            exchange_order_id=exchange_order_id,
+            symbol=symbol,
+            side="sell",
+            context="flatten order",
+        )
+        _validate_order_quantity(snapshot, quantity, context="flatten order")
+
     latest = order
     attempts = 0
     while not latest.terminal and attempts < max_attempts:
@@ -425,7 +544,9 @@ def _poll(
             break
         sleep(config.poll_interval_ms / 1000)
         attempts += 1
-        latest = adapter.fetch_order(order.exchange_order_id, order.symbol)
+        fetched = adapter.fetch_order(exchange_order_id, symbol)
+        validate(fetched)
+        latest = fetched
     return latest, not latest.terminal
 
 
@@ -480,6 +601,32 @@ def flatten(
                 event_intent_id=event_intent_id,
                 subject=order.client_order_id,
                 stage="cancel",
+                exc=exc,
+                payload={
+                    "client_order_id": order.client_order_id,
+                    "exchange_order_id": order.exchange_order_id,
+                    "symbol": order.symbol,
+                },
+            )
+            continue
+        try:
+            _validate_order_identity(
+                canceled_order,
+                client_order_id=order.client_order_id,
+                exchange_order_id=order.exchange_order_id,
+                symbol=order.symbol,
+                side=order.side,
+                context="canceled order",
+            )
+            _validate_order_quantity(canceled_order, order.quantity, context="canceled order")
+        except ExchangeError as exc:
+            _error(
+                store,
+                now,
+                errors,
+                event_intent_id=event_intent_id,
+                subject=order.client_order_id,
+                stage="cancel_apply",
                 exc=exc,
                 payload={
                     "client_order_id": order.client_order_id,
@@ -753,6 +900,32 @@ def flatten(
                     },
                 )
                 continue
+            try:
+                _validate_order_identity(
+                    order,
+                    client_order_id=client_order_id,
+                    exchange_order_id=None,
+                    symbol=position.symbol,
+                    side="sell",
+                    context="recovered flatten order",
+                )
+                _validate_order_quantity(order, quantity, context="recovered flatten order")
+            except ExchangeError as validation_exc:
+                _error(
+                    store,
+                    now,
+                    errors,
+                    event_intent_id=position_intent_id,
+                    subject=position.signal_id,
+                    stage="sell",
+                    exc=validation_exc,
+                    payload={
+                        "client_order_id": client_order_id,
+                        "exchange_order_id": order.exchange_order_id,
+                        "symbol": position.symbol,
+                    },
+                )
+                continue
             store.append_event(
                 OrderEvent(
                     position_intent_id,
@@ -768,7 +941,16 @@ def flatten(
                 )
             )
         try:
-            order, is_open = _poll(adapter, order, config, clock=clock, sleep=sleep)
+            order, is_open = _poll(
+                adapter,
+                order,
+                config,
+                client_order_id=client_order_id,
+                symbol=position.symbol,
+                quantity=quantity,
+                clock=clock,
+                sleep=sleep,
+            )
         except ExchangeError as exc:
             _error(
                 store,
@@ -784,13 +966,15 @@ def flatten(
                     "symbol": position.symbol,
                 },
             )
+            if exc.code == "wrong_order":
+                continue
             is_open = True
         else:
             if is_open:
                 timed_out.append(position.signal_id)
         if is_open:
             try:
-                order = adapter.cancel_order(order.exchange_order_id, order.symbol)
+                canceled_order = adapter.cancel_order(order.exchange_order_id, order.symbol)
             except ExchangeError as exc:
                 _error(
                     store,
@@ -807,7 +991,33 @@ def flatten(
                     },
                 )
                 continue
-            if order.status is OrderStatus.OPEN:
+            try:
+                _validate_order_identity(
+                    canceled_order,
+                    client_order_id=client_order_id,
+                    exchange_order_id=order.exchange_order_id,
+                    symbol=position.symbol,
+                    side="sell",
+                    context="flatten order",
+                )
+                _validate_order_quantity(canceled_order, quantity, context="flatten order")
+            except ExchangeError as exc:
+                _error(
+                    store,
+                    now,
+                    errors,
+                    event_intent_id=position_intent_id,
+                    subject=position.signal_id,
+                    stage="sell_cancel",
+                    exc=exc,
+                    payload={
+                        "client_order_id": client_order_id,
+                        "exchange_order_id": order.exchange_order_id,
+                        "symbol": position.symbol,
+                    },
+                )
+                continue
+            if canceled_order.status is OrderStatus.OPEN:
                 _error(
                     store,
                     now,
@@ -826,20 +1036,17 @@ def flatten(
                     },
                 )
                 continue
+            order = canceled_order
 
         try:
-            if order.client_order_id != client_order_id:
-                raise ExchangeError(
-                    "flatten order does not belong to this attempt", code="wrong_order"
-                )
-            if order.symbol != position.symbol:
-                raise ExchangeError(
-                    "flatten order symbol does not match the position", code="wrong_order"
-                )
-            if order.side != "sell":
-                raise ExchangeError(
-                    f"flatten order side {order.side!r} is not sell", code="wrong_order"
-                )
+            _validate_order_identity(
+                order,
+                client_order_id=client_order_id,
+                exchange_order_id=None,
+                symbol=position.symbol,
+                side="sell",
+                context="flatten order",
+            )
             filled = order.filled_quantity
             quote_fee, base_fee = split_fee(order)
             if filled == 0 and (quote_fee > 0 or base_fee > 0):
@@ -849,6 +1056,7 @@ def flatten(
                 raise ExchangeError(
                     "flatten sell filled more than the open position", code="overfilled"
                 )
+            _validate_order_quantity(order, quantity, context="flatten order")
             if filled > 0:
                 if order.average_price is None:
                     raise ExchangeError(
