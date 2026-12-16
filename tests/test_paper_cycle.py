@@ -440,3 +440,85 @@ def test_manual_prices_skip_the_resolver() -> None:
 
     assert code == 0
     assert resolved == []
+
+
+def test_main_resolves_relative_paths_against_the_repo_root(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: list[object] = []
+    monkeypatch.setattr(
+        paper_cycle,
+        "run_cycle",
+        lambda plan, **kwargs: captured.append(plan) or 0,
+    )
+
+    code = paper_cycle.main(["--dry-run", "--symbols", "BTC/USDT", "--since", "2026-01-01"])
+
+    assert code == 0
+    resolved = captured[0]
+    assert Path(resolved.market_db) == ROOT / "data" / "market.sqlite"
+    assert Path(resolved.delivery_db) == ROOT / "data" / "delivery.sqlite"
+    assert Path(resolved.risk_db) == ROOT / "data" / "risk.sqlite"
+    assert Path(resolved.results_dir) == ROOT / "results"
+    assert Path(resolved.jsonl) == ROOT / "data" / "deliveries.jsonl"
+    assert Path(resolved.risk_config) == ROOT / "config" / "risk.toml"
+
+
+def test_dry_run_never_reads_the_market_database(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail(*args: object, **kwargs: object) -> object:
+        raise AssertionError("latest_prices must not run during --dry-run")
+
+    monkeypatch.setattr(paper_cycle, "latest_prices", fail)
+
+    assert paper_cycle.main(["--dry-run", "--symbols", "BTC/USDT", "--since", "2026-01-01"]) == 0
+
+
+def test_latest_prices_skips_stale_series(tmp_path: Path) -> None:
+    from decimal import Decimal
+
+    from nomicronix.market_data.models import Candle
+    from nomicronix.market_data.store import SqliteStore
+
+    hour = paper_cycle.Timeframe("1h").ms
+    now_ms = 100 * hour
+    market_db = tmp_path / "market.sqlite"
+    store = SqliteStore(market_db, "binance", now_ms=lambda: now_ms)
+    try:
+        store.upsert_candles(
+            [
+                Candle(
+                    symbol="BTC/USDT",
+                    timeframe="1h",
+                    open_time_ms=now_ms - hour,
+                    open=Decimal("100"),
+                    high=Decimal("110"),
+                    low=Decimal("90"),
+                    close=Decimal("105"),
+                    volume=Decimal("1"),
+                ),
+                Candle(
+                    symbol="ETH/USDT",
+                    timeframe="1h",
+                    open_time_ms=now_ms - 4 * hour,
+                    open=Decimal("10"),
+                    high=Decimal("11"),
+                    low=Decimal("9"),
+                    close=Decimal("10"),
+                    volume=Decimal("1"),
+                ),
+            ]
+        )
+    finally:
+        store.close()
+
+    prices = paper_cycle.latest_prices(
+        str(market_db),
+        "binance",
+        ("BTC/USDT", "ETH/USDT"),
+        "1h",
+        now_ms=now_ms,
+    )
+
+    assert prices == (("BTC/USDT", "105"),)

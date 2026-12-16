@@ -167,7 +167,7 @@ passes, `2` when the record is not ready, and `1` on bad input.
 | Expectancy after costs | `> 0` USDT/trade | Fee-free paper fills are charged an assumed 20 bps round trip |
 | Paper max drawdown | `<= 5%` | Half the live kill-switch limit |
 | Delivery health | 0 failed, 0 pending | An unreachable alert channel invalidates the record |
-| Ledger integrity | delivered == trades | Every approved alert must have a paper trade |
+| Ledger integrity | delivered ids == trade ids, 0 pending exits | Every approved alert must have a paper trade, no orphan rows, and no unresolved exit |
 
 `--json` emits the same report machine-readably:
 
@@ -208,7 +208,15 @@ A live cycle holds an advisory single-instance lock (`--lock-file`, default
 the new invocation prints `skipped: another paper cycle is already running` and
 exits `0` without touching the databases or result files. The OS releases the
 lock if the process dies, so a crashed cycle does not leave a stale lock that
-needs deleting. `--dry-run` never takes or creates the lock.
+needs deleting. `--dry-run` never takes or creates the lock and never reads the
+market database for tick prices. Relative market, delivery, risk, results,
+JSONL, risk-config and lock paths resolve against the repository root, so a
+scheduled cycle behaves the same regardless of its starting directory. The tick
+step uses the latest closed candle only when the series is fresh; a stale candle
+is skipped. If a sink fails on one signal in a file, `deliver` still processes
+the remaining signals and records their outbox rows before exiting `2`, so
+`retry` can resend every failed row. `readiness` opens the delivery database
+read-only and fails closed without creating or migrating a missing ledger.
 
 ```bash
 # Print every command without running it
@@ -327,8 +335,9 @@ open paper trades.
 
 One SQLite database at `data/delivery.sqlite` (WAL and a 30-second busy timeout;
 `DeliveryStore(..., readonly=True)` opens an existing initialized ledger with
-SQLite `mode=ro` and no schema or directory writes for `execution` readiness
-checks):
+SQLite `mode=ro` and no schema or directory writes; both the `readiness` command
+and `execution` readiness checks use it, so a missing or uninitialized database
+fails closed without being created.
 
 - `deliveries`: signal id (primary key), status, payload JSON, recorded time and
   error. One row per consumed signal, including rejected ones.

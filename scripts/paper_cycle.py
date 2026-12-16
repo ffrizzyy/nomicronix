@@ -53,7 +53,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from nomicronix.market_data.models import Timeframe
+from nomicronix.market_data.models import Timeframe, is_stale
 from nomicronix.market_data.store import SqliteStore
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -379,8 +379,10 @@ def latest_prices(
     exchange: str,
     symbols: Sequence[str],
     timeframe: str,
+    *,
+    now_ms: int,
 ) -> tuple[tuple[str, str], ...]:
-    """Latest closed candle close per symbol, for the tick mark."""
+    """Latest closed candle close per symbol, skipping stale series."""
     if not Path(market_db).exists():
         return ()
     store = SqliteStore(market_db, exchange)
@@ -388,11 +390,16 @@ def latest_prices(
         prices: list[tuple[str, str]] = []
         for symbol in symbols:
             candle = store.latest_candle(symbol, timeframe)
-            if candle is not None:
+            if candle is not None and not is_stale(candle, now_ms):
                 prices.append((symbol, str(candle.close)))
         return tuple(prices)
     finally:
         store.close()
+
+
+def _resolve_path(value: str) -> str:
+    path = Path(value)
+    return str(path if path.is_absolute() else ROOT / path)
 
 
 def _manual_prices(values: Sequence[str]) -> tuple[tuple[str, str], ...]:
@@ -547,16 +554,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             params=params,
             min_confidence=args.min_confidence,
             ttl=args.ttl,
-            market_db=args.market_db,
-            delivery_db=args.delivery_db,
-            risk_db=args.risk_db,
-            results_dir=args.results_dir,
-            jsonl=args.jsonl,
+            market_db=_resolve_path(args.market_db),
+            delivery_db=_resolve_path(args.delivery_db),
+            risk_db=_resolve_path(args.risk_db),
+            results_dir=_resolve_path(args.results_dir),
+            jsonl=_resolve_path(args.jsonl),
             cash=args.cash,
             sinks=tuple(args.sink) if args.sink else ("console", "jsonl"),
             prices=prices,
             api_url=args.api_url,
-            risk_config=args.risk_config,
+            risk_config=(None if args.risk_config is None else _resolve_path(args.risk_config)),
             retry_max_attempts=args.retry_max_attempts,
             retry_backoff_ms=args.retry_backoff_ms,
         )
@@ -564,9 +571,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
-    lock_path = Path(args.lock_file)
-    if not lock_path.is_absolute():
-        lock_path = ROOT / lock_path
+    lock_path = Path(_resolve_path(args.lock_file))
     lock = CycleLock(lock_path)
     if not args.dry_run:
         try:
@@ -581,8 +586,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_cycle(
             plan,
             runner=_runner(dry_run=args.dry_run, timeout=args.timeout),
-            price_resolver=lambda: latest_prices(
-                args.market_db, args.exchange, symbols, timeframe.value
+            price_resolver=(
+                (lambda: ())
+                if args.dry_run
+                else lambda: latest_prices(
+                    plan.market_db, args.exchange, symbols, timeframe.value, now_ms=now_ms
+                )
             ),
         )
     finally:

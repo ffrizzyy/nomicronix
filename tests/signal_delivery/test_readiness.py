@@ -208,6 +208,51 @@ def test_missing_delivery_rows_break_ledger_integrity() -> None:
     assert failed == {"ledger-integrity"}
 
 
+def test_delivered_ids_must_match_trade_ids_not_just_counts() -> None:
+    store = DeliveryStore(":memory:")
+    try:
+        trades = winning_trades()
+        seed(store, trades, delivered=29)
+        store.put_delivery(record("orphan-delivery"))
+        report = evaluate_readiness(store, PromotionCriteria())
+    finally:
+        store.close()
+
+    assert not report.ready
+    failed = {item.key for item in report.criteria if not item.passed}
+    assert failed == {"ledger-integrity"}
+    detail = next(item.actual for item in report.criteria if item.key == "ledger-integrity")
+    assert "delivered without trade: orphan-delivery" in detail
+    assert f"trade without delivered alert: {trades[-1].signal_id}" in detail
+
+
+def test_an_unresolved_pending_exit_breaks_ledger_integrity() -> None:
+    from nomicronix.signal_delivery.models import PendingExit
+
+    store = DeliveryStore(":memory:")
+    try:
+        trades = winning_trades()
+        seed(store, trades)
+        store.put_pending_exit(
+            PendingExit(
+                signal_id=trades[0].signal_id,
+                exit_price=Decimal("105"),
+                exit_reason="target",
+                closed_at_ms=START_MS + 2 * DAY_MS,
+                realized_pnl=Decimal("5"),
+            )
+        )
+        report = evaluate_readiness(store, PromotionCriteria())
+    finally:
+        store.close()
+
+    assert not report.ready
+    failed = {item.key for item in report.criteria if not item.passed}
+    assert failed == {"ledger-integrity"}
+    detail = next(item.actual for item in report.criteria if item.key == "ledger-integrity")
+    assert "unresolved pending exits" in detail
+
+
 def test_initial_cash_must_be_positive() -> None:
     store = DeliveryStore(":memory:")
     try:

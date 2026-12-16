@@ -153,6 +153,10 @@ and TOML defaults.
 **Acceptance criteria:**
 - [x] Six criteria: closed trades, track-record days, expectancy after costs,
       paper drawdown, delivery health and ledger integrity
+- [x] Ledger integrity compares delivered and trade signal-id sets and rejects
+      unresolved pending exits; `readiness` reads the ledger read-only without
+      creating a missing database; a sink failure does not drop later signals
+      from the same file
 - [x] `readiness` exits `0` only when every criterion passes and `2` otherwise
 - [x] `--json` emits a stable machine-readable report
 - [x] Thresholds live in `[promotion]` and are validated

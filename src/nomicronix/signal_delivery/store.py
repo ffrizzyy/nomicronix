@@ -289,6 +289,19 @@ class DeliveryStore:
             realized_pnl=_decimal(row["realized_pnl"]),
         )
 
+    def list_pending_exits(self) -> list[PendingExit]:
+        rows = self._conn.execute("SELECT * FROM pending_exits ORDER BY signal_id").fetchall()
+        return [
+            PendingExit(
+                signal_id=str(row["signal_id"]),
+                exit_price=_decimal(row["exit_price"]),
+                exit_reason=str(row["exit_reason"]),
+                closed_at_ms=int(row["closed_at_ms"]),
+                realized_pnl=_decimal(row["realized_pnl"]),
+            )
+            for row in rows
+        ]
+
     def close_trade(
         self,
         signal_id: str,

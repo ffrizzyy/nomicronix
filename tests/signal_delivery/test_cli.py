@@ -479,10 +479,34 @@ def test_readiness_ready_exits_zero_and_emits_json(
 
 
 def test_readiness_not_ready_exits_two(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from nomicronix.signal_delivery.store import DeliveryStore
+
+    DeliveryStore(tmp_path / "delivery.sqlite").close()
     assert main(["readiness", *storage(tmp_path)]) == 2
     out = capsys.readouterr().out
     assert "execution readiness: NOT READY" in out
     assert "[FAIL] closed paper trades: 0 (need >= 30)" in out
+
+
+def test_readiness_missing_database_fails_without_creating_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    missing = tmp_path / "missing" / "delivery.sqlite"
+    assert (
+        main(
+            [
+                "readiness",
+                "--delivery-db",
+                str(missing),
+                "--risk-db",
+                str(tmp_path / "risk.sqlite"),
+            ]
+        )
+        == 1
+    )
+    assert "does not exist" in capsys.readouterr().err
+    assert not missing.exists()
+    assert not missing.parent.exists()
 
 
 def test_readiness_with_a_bad_promotion_config_returns_one(

@@ -280,7 +280,19 @@ class DeliveryService:
             raise StoreError(f"risk book has no matching position for {signal.signal_id}")
 
     def deliver_file(self, path: str | Path) -> list[DeliveryOutcome]:
-        return [self.deliver(signal) for signal in load_signals(path)]
+        outcomes: list[DeliveryOutcome] = []
+        failures: list[str] = []
+        for signal in load_signals(path):
+            try:
+                outcomes.append(self.deliver(signal))
+            except DeliveryError as exc:
+                failures.append(f"{signal.signal_id}: {exc}")
+        if failures:
+            raise DeliveryError(
+                f"{len(failures)} signal delivery(s) failed; rows are queued for retry: "
+                + "; ".join(failures)
+            )
+        return outcomes
 
     def retry_outbox(
         self, *, max_attempts: int = 3, backoff_ms: int = 1000

@@ -134,7 +134,28 @@ def evaluate_readiness(
     else:
         days = Decimal(0)
     drawdown = _drawdown_pct(closed, initial_cash, net_pnls)
-    all_trades = len(store.all_trades())
+    all_trades = store.all_trades()
+    trade_ids = {trade.signal_id for trade in all_trades}
+    delivered_ids = {
+        record.signal_id for record in store.all_deliveries() if record.status.value == "delivered"
+    }
+    pending_exits = store.list_pending_exits()
+    missing_trades = sorted(delivered_ids - trade_ids)
+    missing_deliveries = sorted(trade_ids - delivered_ids)
+    integrity_ok = delivered_ids == trade_ids and not pending_exits
+    if integrity_ok:
+        integrity_actual = f"{len(delivered_ids)} delivered, {len(trade_ids)} trades"
+    else:
+        parts = [f"{len(delivered_ids)} delivered, {len(trade_ids)} trades"]
+        if missing_trades:
+            parts.append(f"delivered without trade: {', '.join(missing_trades)}")
+        if missing_deliveries:
+            parts.append(f"trade without delivered alert: {', '.join(missing_deliveries)}")
+        if pending_exits:
+            parts.append(
+                "unresolved pending exits: " + ", ".join(item.signal_id for item in pending_exits)
+            )
+        integrity_actual = "; ".join(parts)
 
     checks = (
         CriterionResult(
@@ -175,9 +196,9 @@ def evaluate_readiness(
         CriterionResult(
             key="ledger-integrity",
             label="delivered alerts vs paper trades",
-            passed=totals.delivered == all_trades,
-            actual=f"{totals.delivered} delivered, {all_trades} trades",
-            required="equal",
+            passed=integrity_ok,
+            actual=integrity_actual,
+            required="same signal ids, 0 pending exits",
         ),
     )
 
@@ -216,7 +237,11 @@ def unavailable_readiness(reason: str) -> ReadinessReport:
                 f"<= {float(criteria.max_paper_drawdown_pct) * 100:.2f}%",
             ),
             ("delivery-health", "failed or pending deliveries", "0 failed, 0 pending"),
-            ("ledger-integrity", "delivered alerts vs paper trades", "equal"),
+            (
+                "ledger-integrity",
+                "delivered alerts vs paper trades",
+                "same signal ids, 0 pending exits",
+            ),
         )
     )
     zero = Decimal(0)

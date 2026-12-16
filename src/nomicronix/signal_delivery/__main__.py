@@ -301,7 +301,7 @@ def _run_report(args: argparse.Namespace) -> int:
 
 def _run_readiness(args: argparse.Namespace) -> int:
     criteria = load_promotion_criteria(args.config)
-    delivery_store = DeliveryStore(args.delivery_db)
+    delivery_store = DeliveryStore(args.delivery_db, readonly=True)
     try:
         report = evaluate_readiness(
             delivery_store,

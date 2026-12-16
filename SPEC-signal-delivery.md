@@ -245,7 +245,7 @@ criteria pass, `2` when the record is not ready and `1` on bad input.
 | Expectancy after costs | `> 0` USDT/trade | Charges an assumed 20 bps round trip on fee-free paper fills |
 | Paper max drawdown | `<= 5%` | Half the live kill-switch limit |
 | Delivery health | 0 failed, 0 pending | A broken alert channel invalidates the record |
-| Ledger integrity | delivered == trades | Every approved alert has a paper trade |
+| Ledger integrity | delivered ids == trade ids, 0 pending exits | Every approved alert has a paper trade; no orphan rows or unresolved exits |
 
 `--json` emits the same report with `kind = "execution-readiness"`, Decimal
 values as strings and one entry per criterion. The gate is a minimum bar, not
@@ -290,7 +290,15 @@ and the decision journal. Delivery never writes those tables directly; it calls
   `retry` are owner-invoked; retries are bounded per invocation. The operational
   `scripts/paper_cycle.py` wrapper holds an advisory single-instance lock for a
   live cycle so overlapping runs skip cleanly instead of racing on the ledgers;
-  `--dry-run` takes no lock and a crashed process's lock is released by the OS.
+  `--dry-run` takes no lock, reads no market database and a crashed process's
+  lock is released by the OS. Its relative paths resolve against the repository
+  root, and a stale latest candle is not used as a tick mark.
+- **Read-only promotion gate.** `readiness` opens the delivery ledger with
+  SQLite `mode=ro` and fails closed on a missing or uninitialized database
+  without creating it. A sink failure on an early signal does not drop later
+  signals from the same file: each is still recorded in the outbox for retry.
+- **Ledger integrity.** Readiness compares delivered and paper-trade signal-id
+  sets and refuses any unresolved pending exit, not just equal row counts.
 - Telegram is the only remote sink. Email and webhooks are future work.
 - The promotion gate is a minimum bar, not proof of edge.
 - Signals are research inputs and paper trades are not evidence of future

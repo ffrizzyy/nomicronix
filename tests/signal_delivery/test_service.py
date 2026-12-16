@@ -236,6 +236,57 @@ def test_deliver_file_reads_a_strategy_engine_result(harness: Harness, tmp_path:
     ]
 
 
+def test_deliver_file_keeps_processing_later_signals_after_a_sink_failure(
+    harness: Harness, tmp_path: Path
+) -> None:
+    from nomicronix.signal_delivery.models import InstrumentRules
+    from nomicronix.signal_delivery.service import DeliveryService
+    from tests.signal_delivery.fakes import write_signals
+
+    class FailOnceSink:
+        name = "fail-once"
+
+        def __init__(self) -> None:
+            self.failed = False
+            self.sent: list[Notification] = []
+
+        def send(self, notification: Notification) -> None:
+            if not self.failed:
+                self.failed = True
+                raise DeliveryError("sink down once")
+            self.sent.append(notification)
+
+    sink = FailOnceSink()
+    service = DeliveryService(
+        harness.risk,
+        harness.delivery_store,
+        [sink],
+        InstrumentRules(),
+        clock=harness.clock,
+    )
+    first = make_candidate(0)
+    second = make_candidate(1)
+    path = write_signals(tmp_path / "signals.json", [first, second])
+
+    with pytest.raises(DeliveryError, match="1 signal delivery"):
+        service.deliver_file(path)
+
+    first_record = harness.delivery_store.get_delivery(first.signal_id)
+    second_record = harness.delivery_store.get_delivery(second.signal_id)
+    assert first_record is not None and first_record.status is DeliveryStatus.FAILED
+    assert second_record is not None and second_record.status is DeliveryStatus.REJECTED
+    assert "duplicate_position" in second_record.payload_json
+    assert sink.sent == []
+    assert len(harness.delivery_store.all_trades()) == 1
+
+    retried = service.retry_outbox(max_attempts=1)
+    assert [item.signal_id for item in retried] == [first.signal_id]
+    assert [item.signal_id for item in sink.sent] == [first.signal_id]
+    totals = harness.delivery_store.delivery_totals()
+    assert totals.delivered == 1
+    assert totals.rejected == 1
+
+
 def test_replay_after_a_crash_before_the_risk_fill_recovers_the_delivery(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
