@@ -431,6 +431,62 @@ def test_recovery_fails_closed_when_the_approval_is_inconsistent(
     assert harness.sinks[0].sent == []
 
 
+def test_recovery_fails_closed_when_the_signal_entry_changed_after_approval(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nomicronix.signal_delivery.models import StoreError
+
+    signal = make_candidate()
+
+    def crash(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("simulated crash before the risk fill")
+
+    monkeypatch.setattr(harness.risk, "record_fill", crash)
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        harness.service.deliver(signal)
+    monkeypatch.undo()
+
+    changed = make_candidate(entry="101")
+    with pytest.raises(StoreError, match="does not match the signal"):
+        harness.service.deliver(changed)
+
+    assert harness.risk.positions() == ()
+    assert harness.delivery_store.get_trade(signal.signal_id) is None
+    assert harness.delivery_store.get_delivery(signal.signal_id) is None
+    assert harness.sinks[0].sent == []
+
+
+def test_delivery_fails_closed_when_the_risk_position_does_not_match_the_signal(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nomicronix.risk_engine.models import Position
+    from nomicronix.signal_delivery.models import StoreError
+
+    signal = make_candidate()
+
+    def misplaced(*args: object, **kwargs: object) -> tuple[Position, ...]:
+        return (
+            Position(
+                symbol=signal.symbol,
+                quantity=Decimal("1"),
+                entry_price=Decimal("99"),
+                stop_price=signal.stop_price,
+                target_price=signal.target_price,
+                current_price=signal.entry_price,
+                opened_at_ms=signal.created_at_ms,
+                signal_id=signal.signal_id,
+            ),
+        )
+
+    monkeypatch.setattr(harness.risk, "positions", misplaced)
+    with pytest.raises(StoreError, match="no matching position"):
+        harness.service.deliver(signal)
+
+    assert harness.delivery_store.get_trade(signal.signal_id) is None
+    assert harness.delivery_store.get_delivery(signal.signal_id) is None
+    assert harness.sinks[0].sent == []
+
+
 def test_tick_replay_after_a_crash_before_closing_the_trade_is_safe(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:

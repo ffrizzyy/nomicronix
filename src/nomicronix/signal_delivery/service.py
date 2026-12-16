@@ -251,6 +251,7 @@ class DeliveryService:
             or approval.target_price != signal.target_price
             or approval.quantity != decision.approved_quantity
             or approval.notional != decision.approved_notional
+            or approval.notional != signal.entry_price * approval.quantity
         ):
             raise StoreError(f"stored approval for {signal.signal_id} does not match the signal")
         if approval.filled_quantity not in (Decimal(0), approval.quantity):
@@ -284,6 +285,9 @@ class DeliveryService:
             position is None
             or position.symbol != signal.symbol
             or position.quantity != decision.approved_quantity
+            or position.entry_price != signal.entry_price
+            or position.stop_price != signal.stop_price
+            or position.target_price != signal.target_price
         ):
             raise StoreError(f"risk book has no matching position for {signal.signal_id}")
 
