@@ -63,6 +63,7 @@ def reconcile(
     now_ms: int,
     *,
     journal_mismatches: bool = True,
+    apply: bool = True,
 ) -> Reconciliation:
     matched: list[str] = []
     missing: list[str] = []
@@ -76,6 +77,25 @@ def reconcile(
     open_by_client = {order.client_order_id: order for order in open_orders}
 
     def apply_snapshot(intent: OrderIntent, order: ExchangeOrder) -> None:
+        if not apply:
+            mismatch = _order_mismatch(intent, order)
+            if mismatch is not None:
+                mismatched.append(intent.intent_id)
+                detail.append(f"mismatched_order: {intent.intent_id} {mismatch}")
+                return
+            try:
+                split_fee(order)
+            except ExchangeError as exc:
+                mismatched.append(intent.intent_id)
+                detail.append(f"mismatched_order: {intent.intent_id} {exc}")
+                return
+            if order.terminal:
+                detail.append(
+                    f"pending_order_update: {intent.intent_id} is {order.status} at the exchange"
+                )
+            else:
+                matched.append(intent.intent_id)
+            return
         try:
             reporter.apply(intent, order, now_ms=now_ms)
         except ExchangeError as exc:
@@ -112,16 +132,17 @@ def reconcile(
                 mismatched.append(intent.intent_id)
                 detail.append(f"mismatched_order: {intent.intent_id} {mismatch}")
                 continue
-            store.update_intent(
-                intent.intent_id,
-                exchange_order_id=matched_order.exchange_order_id,
-                event=OrderEvent(
+            if apply:
+                store.update_intent(
                     intent.intent_id,
-                    EventType.RECONCILED,
-                    now_ms,
-                    {"attached_exchange_order_id": matched_order.exchange_order_id},
-                ),
-            )
+                    exchange_order_id=matched_order.exchange_order_id,
+                    event=OrderEvent(
+                        intent.intent_id,
+                        EventType.RECONCILED,
+                        now_ms,
+                        {"attached_exchange_order_id": matched_order.exchange_order_id},
+                    ),
+                )
             apply_snapshot(intent, matched_order)
             continue
         try:
@@ -181,7 +202,7 @@ def reconcile(
         detail=tuple(detail),
     )
 
-    if journal_mismatches and not report.clean:
+    if journal_mismatches and apply and not report.clean:
         _journal(store, report, now_ms)
 
     return report

@@ -304,3 +304,38 @@ def test_file_database_uses_wal_and_a_busy_timeout(tmp_path) -> None:
 
     assert str(mode).lower() == "wal"
     assert timeout_ms == 30_000
+
+
+def test_readonly_store_reads_an_existing_database(tmp_path) -> None:
+    path = tmp_path / "execution.sqlite"
+    store = ExecutionStore(path)
+    intent = make_intent()
+    store.create_intent(intent, event=created(intent.intent_id))
+    store.put_order(make_order())
+    store.close()
+
+    readonly = ExecutionStore(path, readonly=True)
+    try:
+        assert readonly.get_intent(intent.intent_id) == intent
+        assert len(readonly.list_orders()) == 1
+        assert readonly.event_count() == 1
+        with pytest.raises(sqlite3.OperationalError):
+            readonly.put_order(make_order(client_order_id="nx-other"))
+    finally:
+        readonly.close()
+
+
+def test_readonly_store_fails_closed_when_missing_and_creates_nothing(tmp_path) -> None:
+    path = tmp_path / "execution.sqlite"
+    with pytest.raises(StoreError, match="does not exist"):
+        ExecutionStore(path, readonly=True)
+    assert not path.exists()
+
+
+def test_readonly_store_fails_closed_on_an_uninitialized_database(tmp_path) -> None:
+    path = tmp_path / "execution.sqlite"
+    with _sqlite(path) as conn:
+        conn.execute("CREATE TABLE unrelated (id INTEGER)")
+
+    with pytest.raises(StoreError, match="not initialized"):
+        ExecutionStore(path, readonly=True)

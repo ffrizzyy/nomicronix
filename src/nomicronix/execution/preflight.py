@@ -16,7 +16,7 @@ from typing import Any
 
 from nomicronix.execution.adapter import API_KEY_ENV, API_SECRET_ENV, ExchangeAdapter
 from nomicronix.execution.config import ExecutionConfig
-from nomicronix.execution.models import utc_now_ms
+from nomicronix.execution.models import Reconciliation, utc_now_ms
 from nomicronix.risk_engine.models import RiskStatus
 from nomicronix.signal_delivery.readiness import ReadinessReport
 
@@ -73,7 +73,8 @@ class PreflightReport:
             lines.extend(
                 [
                     "",
-                    "Next: run `reconcile`, then submit one intent with the exact phrase.",
+                    "Next: run `reconcile` if it reported pending updates, "
+                    "then submit one intent with the exact phrase.",
                 ]
             )
         return "\n".join(lines)
@@ -281,6 +282,52 @@ def _clock(
     )
 
 
+def _reconciliation(report: Reconciliation | None, error: str | None = None) -> PreflightCheck:
+    if error:
+        return PreflightCheck(
+            name="reconcile",
+            status=FAIL,
+            detail=f"not checked: {error}",
+        )
+    if report is None:
+        return PreflightCheck(
+            name="reconcile",
+            status=FAIL,
+            detail="not checked: the reconciliation report is unavailable",
+        )
+    problems: list[str] = []
+    if report.unknown_orders:
+        problems.append(f"{len(report.unknown_orders)} unknown order(s)")
+    if report.missing_orders:
+        problems.append(f"{len(report.missing_orders)} missing order(s)")
+    if report.mismatched_orders:
+        problems.append(f"{len(report.mismatched_orders)} mismatched order(s)")
+    if report.unknown_positions:
+        problems.append(f"{len(report.unknown_positions)} unknown position(s)")
+    if problems:
+        return PreflightCheck(
+            name="reconcile",
+            status=FAIL,
+            detail=(
+                "local journal and exchange differ: "
+                + ", ".join(problems)
+                + ("; " + "; ".join(report.detail) if report.detail else "")
+            ),
+        )
+    pending = [line for line in report.detail if line.startswith("pending_order_update:")]
+    if pending:
+        return PreflightCheck(
+            name="reconcile",
+            status=FAIL,
+            detail="pending updates; run reconcile to apply: " + "; ".join(pending),
+        )
+    return PreflightCheck(
+        name="reconcile",
+        status=PASS,
+        detail=f"{len(report.matched)} submitted order(s) matched",
+    )
+
+
 def _readiness(readiness: ReadinessReport, error: str | None = None) -> PreflightCheck:
     if error:
         return PreflightCheck(
@@ -353,6 +400,8 @@ def evaluate_preflight(
     key_hint: str | None,
     adapter: ExchangeAdapter | None,
     readiness: ReadinessReport,
+    reconciliation: Reconciliation | None = None,
+    reconcile_error: str | None = None,
     risk_status: RiskStatus | None,
     max_mark_age_ms: int | None = None,
     risk_error: str | None = None,
@@ -374,6 +423,7 @@ def evaluate_preflight(
             max_mark_age_ms=max_mark_age_ms,
             error=risk_error,
         ),
+        _reconciliation(reconciliation, reconcile_error),
         _readiness(readiness, readiness_error),
     )
     return PreflightReport(checks=checks, readiness=readiness)

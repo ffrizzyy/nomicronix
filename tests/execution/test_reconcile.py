@@ -368,3 +368,114 @@ def test_an_exchange_balance_exceeding_the_risk_position_is_reported() -> None:
         assert any("balance exceeds the risk position" in line for line in report.detail)
     finally:
         harness.close()
+
+
+def test_a_read_only_reconcile_does_not_attach_or_journal() -> None:
+    from nomicronix.execution.reconcile import reconcile
+
+    harness = build(config=live_config())
+    try:
+        intent = make_intent(signal_id="sig-readonly", state=IntentState.SUBMITTED)
+        harness.store.create_intent(intent)
+        order = make_order(
+            client_order_id=intent.intent_id,
+            exchange_order_id="ex-readonly",
+            symbol=intent.symbol,
+            side=intent.side,
+            status=OrderStatus.OPEN,
+            quantity=str(intent.quantity),
+        )
+        harness.adapter.orders[intent.intent_id] = order
+        before = harness.store.event_count()
+
+        report = reconcile(
+            harness.risk,
+            harness.store,
+            harness.adapter,
+            NOW_MS,
+            journal_mismatches=False,
+            apply=False,
+        )
+
+        assert report.clean is True
+        assert report.matched == (intent.intent_id,)
+        stored = harness.store.get_intent(intent.intent_id)
+        assert stored is not None
+        assert stored.exchange_order_id is None
+        assert harness.store.event_count() == before
+    finally:
+        harness.close()
+
+
+def test_a_read_only_reconcile_does_not_journal_an_unknown_order() -> None:
+    from nomicronix.execution.reconcile import reconcile
+
+    harness = build(config=live_config())
+    try:
+        ghost = make_order(
+            client_order_id="nx-ghost",
+            exchange_order_id="ex-ghost",
+            status=OrderStatus.OPEN,
+        )
+        harness.adapter.orders["nx-ghost"] = ghost
+        before = harness.store.event_count()
+
+        report = reconcile(
+            harness.risk,
+            harness.store,
+            harness.adapter,
+            NOW_MS,
+            journal_mismatches=False,
+            apply=False,
+        )
+
+        assert report.clean is False
+        assert report.unknown_orders == ("nx-ghost",)
+        assert harness.store.event_count() == before
+    finally:
+        harness.close()
+
+
+def test_a_read_only_reconcile_reports_a_pending_terminal_update_without_applying() -> None:
+    from nomicronix.execution.reconcile import reconcile
+
+    harness = build(config=live_config())
+    try:
+        signal = make_candidate()
+        intent = harness.service.shadow(signal, now_ms=signal.created_at_ms)
+        harness.store.update_intent(
+            intent.intent_id,
+            state=IntentState.SUBMITTED,
+            exchange_order_id="ex-filled",
+        )
+        order = make_order(
+            client_order_id=intent.intent_id,
+            exchange_order_id="ex-filled",
+            symbol=intent.symbol,
+            side=intent.side,
+            status=OrderStatus.CLOSED,
+            quantity=str(intent.quantity),
+            filled_quantity=str(intent.quantity),
+            average_price="100",
+            raw_status="FILLED",
+        )
+        harness.adapter.by_exchange_id["ex-filled"] = order
+        before = harness.store.event_count()
+
+        report = reconcile(
+            harness.risk,
+            harness.store,
+            harness.adapter,
+            NOW_MS,
+            journal_mismatches=False,
+            apply=False,
+        )
+
+        assert any(line.startswith("pending_order_update:") for line in report.detail)
+        stored = harness.store.get_intent(intent.intent_id)
+        assert stored is not None
+        assert stored.state is IntentState.SUBMITTED
+        assert harness.risk.positions() == ()
+        assert harness.store.event_count() == before
+    finally:
+        harness.close()

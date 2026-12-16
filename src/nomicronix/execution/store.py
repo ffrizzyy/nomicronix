@@ -170,7 +170,38 @@ def _event_from_row(row: sqlite3.Row) -> OrderEvent:
 class ExecutionStore:
     """One SQLite database for the order journal. WAL, single writer."""
 
-    def __init__(self, path: str | Path) -> None:
+    def __init__(self, path: str | Path, *, readonly: bool = False) -> None:
+        if readonly:
+            resolved = Path(path).resolve()
+            if not resolved.is_file():
+                raise StoreError(f"execution database {path} does not exist")
+            try:
+                self._conn = sqlite3.connect(
+                    f"{resolved.as_uri()}?mode=ro",
+                    uri=True,
+                    isolation_level=None,
+                    timeout=_BUSY_TIMEOUT_MS / 1000,
+                )
+                self._conn.row_factory = sqlite3.Row
+                self._conn.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}")
+                tables = {
+                    str(row["name"])
+                    for row in self._conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type = 'table'"
+                    )
+                }
+            except sqlite3.Error as exc:
+                raise StoreError(
+                    f"execution database {path} cannot be opened read-only: {exc}"
+                ) from exc
+            missing = {"intents", "orders", "events"} - tables
+            if missing:
+                self._conn.close()
+                raise StoreError(
+                    f"execution database {path} is not initialized "
+                    f"(missing {', '.join(sorted(missing))})"
+                )
+            return
         if str(path) != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(

@@ -108,21 +108,27 @@ uv run python -m nomicronix.execution preflight --json
 
 It checks the three config switches (`dry_run`, `allow_live`, `stage`),
 credentials in the environment (masked), spot-only, key permissions and IP
-restriction when the exchange reports them, clock skew, risk status and the
-readiness report. The risk check reads the risk database read-only and requires
-`trading_allowed`: kill switch clear, a fresh risk mark, and daily loss and
-drawdown inside limits. The readiness check also reads the delivery ledger
-read-only; a missing, uninitialized or unreadable ledger is a blocking check and
-is never created or migrated. A missing, uninitialized or unreadable risk
-database is likewise a blocking check and is never created by preflight. Exit
-`0` means every blocking check passed, `2` means at least one did not, and `1`
-means the config or input is invalid.
+restriction when the exchange reports them, clock skew, risk status, read-only
+reconciliation and the readiness report. The risk check reads the risk database
+read-only and requires `trading_allowed`: kill switch clear, a fresh risk mark,
+and daily loss and drawdown inside limits. The reconciliation check compares
+submitted intents, open orders and balances with the risk book without applying
+snapshots, attaching ids or journaling: an unclean exchange state, a pending
+terminal update or an unreadable execution journal blocks READY, and a missing,
+uninitialized or unreadable execution database is never created or migrated. The
+readiness check also reads the delivery ledger read-only; a missing,
+uninitialized or unreadable ledger is a blocking check and is never created or
+migrated. A missing, uninitialized or unreadable risk database is likewise a
+blocking check and is never created by preflight. Exit `0` means every blocking
+check passed, `2` means at least one did not, and `1` means the config or input
+is invalid.
 
 A `[WARN]` check does not block: an exchange that does not expose permissions
 or an IP-restriction flag cannot be verified in code, and server time may be
 unavailable. Those stay manual dashboard checks. Preflight never places, cancels
-or changes an order and never writes the risk or execution journals. It does not
-run `reconcile`, which journals; run both before submitting.
+or changes an order and never writes the risk, execution or delivery journals.
+When it reports pending reconciliation updates, run `reconcile` to apply them
+before submitting.
 
 ### Key permissions
 
@@ -400,8 +406,9 @@ The opt-in contract test reads a public ticker and cannot place an order.
   Binance's account restrictions endpoint. An explicit `ipRestrict = false`
   blocks preflight and startup; an exchange that omits the flag is a warning and
   stays a manual dashboard check. If the permission probe fails, the key is
-  unverified and preflight blocks. It also reports the read-only risk and
-  readiness status, so an engaged kill switch, stale or future-dated mark, loss-limit breach or
-  missing delivery ledger blocks READY.
+  unverified and preflight blocks. It also reports the read-only risk,
+  reconciliation and readiness status, so an engaged kill switch, stale or
+  future-dated mark, loss-limit breach, unclean or pending reconciliation or
+  missing delivery or execution ledger blocks READY.
 - Stage 3 autonomy is out of scope.
 - Live trading is never risk-free. Nothing here is a profit guarantee.

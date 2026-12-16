@@ -14,14 +14,22 @@ from decimal import Decimal
 from nomicronix.execution.adapter import (
     API_KEY_ENV,
     API_SECRET_ENV,
+    ExchangeAdapter,
     build_adapter,
     credentials_from_env,
     make_adapter,
     masked_key,
 )
 from nomicronix.execution.config import load_execution_config
-from nomicronix.execution.models import ExecutionError, OrderIntent, utc_now_ms
+from nomicronix.execution.models import (
+    ExecutionError,
+    OrderIntent,
+    Reconciliation,
+    StoreError,
+    utc_now_ms,
+)
 from nomicronix.execution.preflight import evaluate_preflight
+from nomicronix.execution.reconcile import reconcile
 from nomicronix.execution.service import ExecutionService
 from nomicronix.execution.store import ExecutionStore
 from nomicronix.risk_engine.config import ConfigError as RiskConfigError
@@ -356,6 +364,57 @@ def _preflight_risk_status(
         risk_store.close()
 
 
+def _preflight_reconcile(
+    args: argparse.Namespace,
+    adapter: ExchangeAdapter,
+    now_ms: int,
+    *,
+    key_present: bool,
+) -> tuple[Reconciliation | None, str | None]:
+    if not key_present:
+        return None, "credentials are missing"
+    try:
+        limits = load_limits(args.risk_config)
+        risk_store = RiskStateStore(args.risk_db, readonly=True)
+    except (RiskConfigError, RiskStoreError, OSError, sqlite3.Error, ValueError) as exc:
+        return None, str(exc)
+    try:
+        try:
+            execution_store = ExecutionStore(args.execution_db, readonly=True)
+        except (StoreError, OSError, sqlite3.Error, ValueError) as exc:
+            return None, str(exc)
+        try:
+            risk = RiskService(
+                risk_store,
+                limits,
+                initial_cash=Decimal(args.cash),
+                clock=lambda: now_ms,
+            )
+            report = reconcile(
+                risk,
+                execution_store,
+                adapter,
+                now_ms,
+                journal_mismatches=False,
+                apply=False,
+            )
+            return report, None
+        finally:
+            execution_store.close()
+    except (
+        ExecutionError,
+        StoreError,
+        RiskStoreError,
+        OSError,
+        sqlite3.Error,
+        ValueError,
+        ArithmeticError,
+    ) as exc:
+        return None, str(exc)
+    finally:
+        risk_store.close()
+
+
 def _run_preflight(args: argparse.Namespace) -> int:
     config = load_execution_config(args.config)
     now_ms = utc_now_ms()
@@ -364,6 +423,9 @@ def _run_preflight(args: argparse.Namespace) -> int:
     key_present = bool(api_key and secret)
     adapter = make_adapter(config, (api_key, secret) if key_present else None)
     risk_status, risk_error, max_mark_age_ms = _preflight_risk_status(args, now_ms)
+    reconciliation, reconcile_error = _preflight_reconcile(
+        args, adapter, now_ms, key_present=key_present
+    )
     try:
         readiness = _load_readiness(args)
         readiness_error = None
@@ -382,6 +444,8 @@ def _run_preflight(args: argparse.Namespace) -> int:
         key_hint=masked_key(api_key) if key_present else None,
         adapter=adapter,
         readiness=readiness,
+        reconciliation=reconciliation,
+        reconcile_error=reconcile_error,
         readiness_error=readiness_error,
         risk_status=risk_status,
         max_mark_age_ms=max_mark_age_ms,

@@ -125,12 +125,14 @@ These are the reason the module exists. Each is enforced, not documented away.
     fails closed without creating or migrating the ledger. An already submitted
     order can still be resumed and polled if readiness later drops.
 12. **Preflight is read-only and fail-closed.** It reports switches, credentials,
-    spot mode, permissions, IP restriction, clock skew, readiness and risk status
-    in one run. Risk status and readiness are read through read-only database
-    connections and require `trading_allowed` (kill switch clear, fresh mark that
-    is not in the future, loss limits satisfied) and a complete paper ledger. A
-    missing or uninitialized risk or delivery database, or a stale or future-dated
-    mark, blocks READY and is never created or written by preflight.
+    spot mode, permissions, IP restriction, clock skew, reconciliation, readiness
+    and risk status in one run. Risk status, reconciliation and readiness are read
+    through read-only database connections and require `trading_allowed` (kill
+    switch clear, fresh mark that is not in the future, loss limits satisfied), a
+    clean reconciliation with no pending terminal update, and a complete paper
+    ledger. A missing or uninitialized risk, execution or delivery database, or a
+    stale or future-dated mark, blocks READY and is never created or written by
+    preflight.
 
 ## Order flow
 
@@ -298,6 +300,10 @@ class ExchangeAdapter(Protocol):
   with SQLite `mode=ro` and no schema, directory or WAL writes; `submit`'s
   readiness gate and `preflight` use it, failing closed if the ledger is missing
   or uninitialized.
+- `ExecutionStore(..., readonly=True)` likewise opens an existing execution
+  journal with SQLite `mode=ro` and no schema, directory, WAL or migration
+  writes; `preflight` uses it for read-only reconciliation, failing closed if the
+  journal is missing or uninitialized.
 - `credentials_from_env` reads only `NOMICRONIX_BINANCE_API_KEY` and
   `NOMICRONIX_BINANCE_API_SECRET`; `masked_key` prints the last four characters.
 - `enableRateLimit = True`; retries are bounded and never retry a submit unless
@@ -444,6 +450,13 @@ open positions through the read-only `RiskService.positions()` and
 5. Mark the run `clean` only when all of those sets are empty.
 6. If not clean, refuse submissions until the owner resolves it. There is no
    "ignore" flag.
+
+Preflight runs the same comparison with `apply=False` and
+`journal_mismatches=False`: it validates every order and balance and reports
+unknown, missing and mismatched orders and positions, but never attaches an id,
+applies a snapshot, updates risk or journals. A terminal exchange snapshot that
+still needs applying is reported as a pending update and blocks READY until the
+owner runs `reconcile`.
 
 There is one-sided and two-sided balance reconciliation: a risk position may
 not be larger or smaller than the exchange balance beyond tolerance, and a
