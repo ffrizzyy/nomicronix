@@ -201,20 +201,26 @@ class FillReporter:
                         "exchange base-asset fee consumed the whole fill increment",
                         code="bad_fill",
                     )
-                self._risk.record_fill(
-                    intent.signal_id,
-                    Fill(
-                        action=FillAction.OPEN,
-                        symbol=intent.symbol,
-                        quantity=risk_increment,
-                        price=risk_incremental_price,
-                        fee=quote_fee_increment,
-                        filled_at_ms=now_ms,
-                        base_fee=base_fee_increment,
-                    ),
-                    now_ms=now_ms,
-                    fill_key=f"{intent.intent_id}:{filled}",
-                )
+                try:
+                    self._risk.record_fill(
+                        intent.signal_id,
+                        Fill(
+                            action=FillAction.OPEN,
+                            symbol=intent.symbol,
+                            quantity=risk_increment,
+                            price=risk_incremental_price,
+                            fee=quote_fee_increment,
+                            filled_at_ms=now_ms,
+                            base_fee=base_fee_increment,
+                        ),
+                        now_ms=now_ms,
+                        fill_key=f"{intent.intent_id}:{filled}",
+                    )
+                except ValueError as exc:
+                    raise ExchangeError(
+                        f"risk engine refused fill: {exc}",
+                        code="bad_fill",
+                    ) from exc
             else:
                 quote_fee_increment = _ZERO
                 base_fee_increment = _ZERO

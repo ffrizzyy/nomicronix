@@ -10,6 +10,7 @@ from nomicronix.execution.models import (
     OrderStatus,
     ReconciliationError,
 )
+from nomicronix.risk_engine.models import Fill, FillAction
 from tests.execution.fakes import NOW_MS, make_intent, make_order
 from tests.execution.harness import build, live_config
 from tests.signal_delivery.fakes import make_candidate
@@ -477,6 +478,57 @@ def test_a_read_only_reconcile_reports_a_pending_terminal_update_without_applyin
         assert stored.state is IntentState.SUBMITTED
         assert harness.risk.positions() == ()
         assert harness.store.event_count() == before
+    finally:
+        harness.close()
+
+
+def test_a_risk_state_conflict_is_reported_as_a_mismatch() -> None:
+    harness = build(config=live_config())
+    try:
+        first = make_candidate()
+        second = make_candidate(strategy_id="ema-cross")
+        harness.service.shadow(first, now_ms=NOW_MS)
+        second_intent = harness.service.shadow(second, now_ms=NOW_MS)
+        harness.risk.record_fill(
+            first.signal_id,
+            Fill(
+                FillAction.OPEN,
+                first.symbol,
+                Decimal("1"),
+                Decimal("100"),
+                Decimal("0"),
+                NOW_MS,
+            ),
+            now_ms=NOW_MS,
+        )
+        harness.store.update_intent(
+            second_intent.intent_id,
+            state=IntentState.SUBMITTED,
+            exchange_order_id="ex-conflict",
+        )
+        order = make_order(
+            client_order_id=second_intent.intent_id,
+            exchange_order_id="ex-conflict",
+            status=OrderStatus.CLOSED,
+            quantity=str(second_intent.quantity),
+            filled_quantity=str(second_intent.quantity),
+            average_price="100",
+            raw_status="FILLED",
+        )
+        harness.adapter.by_exchange_id["ex-conflict"] = order
+        harness.adapter.balance_map = {"BTC": Decimal("1"), "USDT": Decimal("900")}
+
+        report = harness.service.reconcile()
+
+        assert report.clean is False
+        assert report.mismatched_orders == (second_intent.intent_id,)
+        assert any("risk engine refused fill" in line for line in report.detail)
+        stored = harness.store.get_intent(second_intent.intent_id)
+        assert stored is not None
+        assert stored.state is IntentState.SUBMITTED
+        positions = harness.risk.positions()
+        assert len(positions) == 1
+        assert positions[0].signal_id == first.signal_id
     finally:
         harness.close()
 

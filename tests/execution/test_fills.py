@@ -560,6 +560,33 @@ def test_a_reporter_refuses_a_backwards_fee() -> None:
         harness.close()
 
 
+def test_a_risk_state_refusal_is_wrapped_as_a_bad_fill() -> None:
+    harness, _, intent = awaiting()
+    try:
+
+        def refuse(*args: object, **kwargs: object) -> None:
+            raise ValueError("position already open for BTC/USDT")
+
+        harness.risk.record_fill = refuse  # type: ignore[method-assign]
+        reporter = FillReporter(harness.risk, harness.store)
+        with pytest.raises(ExchangeError) as caught:
+            reporter.apply(
+                intent,
+                make_order(
+                    client_order_id=intent.intent_id,
+                    status=OrderStatus.CLOSED,
+                    filled_quantity="1",
+                    average_price="100",
+                    raw_status="FILLED",
+                ),
+                now_ms=NOW_MS,
+            )
+        assert caught.value.code == "bad_fill"
+        assert "position already open" in str(caught.value)
+    finally:
+        harness.close()
+
+
 def test_a_closed_order_with_a_short_fill_still_expires_the_remainder() -> None:
     harness, signal, intent = awaiting()
     try:
