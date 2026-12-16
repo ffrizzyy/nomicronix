@@ -218,6 +218,15 @@ def test_readonly_store_does_not_initialize_an_empty_database(tmp_path: Path) ->
     assert path.read_bytes() == b""
 
 
+def test_readonly_store_requires_the_pending_exits_table(tmp_path: Path) -> None:
+    path = tmp_path / "delivery.sqlite"
+    store = DeliveryStore(path)
+    store._conn.execute("DROP TABLE pending_exits")
+    store.close()
+    with pytest.raises(StoreError, match="pending_exits"):
+        DeliveryStore(path, readonly=True)
+
+
 def test_corrupt_delivery_row_raises_store_error() -> None:
     store = DeliveryStore(":memory:")
     try:
@@ -229,6 +238,8 @@ def test_corrupt_delivery_row_raises_store_error() -> None:
             store.get_delivery("bad")
         with pytest.raises(StoreError, match="corrupt"):
             store.all_deliveries()
+        with pytest.raises(StoreError, match="corrupt"):
+            store.delivery_totals()
     finally:
         store.close()
 

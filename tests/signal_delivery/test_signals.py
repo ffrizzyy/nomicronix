@@ -86,6 +86,16 @@ def test_non_object_root_is_rejected(tmp_path: Path) -> None:
         (lambda payload: payload["signals"][0].pop("signal_id"), "invalid signal"),
         (lambda payload: payload["signals"][0].update(symbol="ETH/USDT"), "does not match"),
         (lambda payload: payload["signals"][0].update(timeframe="4h"), "does not match"),
+        (lambda payload: payload.update(schema_version=True), "schema_version"),
+        (lambda payload: payload["config"].update(symbol=123), "symbol and timeframe"),
+        (lambda payload: payload["config"].update(timeframe="2h"), "timeframe"),
+        (lambda payload: payload["signals"][0].update(signal_id=123), "invalid signal"),
+        (lambda payload: payload["signals"][0].update(side=1), "invalid signal"),
+        (lambda payload: payload["signals"][0].update(entry_price=100), "invalid signal"),
+        (lambda payload: payload["signals"][0].update(confidence="0.6"), "invalid signal"),
+        (lambda payload: payload["signals"][0].update(created_at_ms="1"), "invalid signal"),
+        (lambda payload: payload["signals"][0].update(created_at_ms=True), "invalid signal"),
+        (lambda payload: payload["signals"][0].update(features={"atr": 2.5}), "features"),
     ],
 )
 def test_invalid_signal_files_are_rejected(tmp_path: Path, mutate: Any, message: str) -> None:

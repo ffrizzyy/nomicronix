@@ -42,6 +42,8 @@ class DeliveryAction(StrEnum):
 
 
 def _positive(name: str, value: Decimal) -> None:
+    if not isinstance(value, Decimal):
+        raise ValueError(f"{name} must be a Decimal")
     if not value.is_finite():
         raise ValueError(f"{name} must be finite, got {value}")
     if value <= 0:
@@ -49,8 +51,15 @@ def _positive(name: str, value: Decimal) -> None:
 
 
 def _finite(name: str, value: Decimal | None) -> None:
+    if value is not None and not isinstance(value, Decimal):
+        raise ValueError(f"{name} must be a Decimal")
     if value is not None and not value.is_finite():
         raise ValueError(f"{name} must be finite, got {value}")
+
+
+def _integer(name: str, value: int) -> None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be an integer")
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,11 +112,11 @@ class Notification:
     reasons: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        if not self.signal_id.strip():
+        if not isinstance(self.signal_id, str) or not self.signal_id.strip():
             raise ValueError("signal_id must not be empty")
-        if not self.strategy_id.strip():
+        if not isinstance(self.strategy_id, str) or not self.strategy_id.strip():
             raise ValueError("strategy_id must not be empty")
-        if not self.symbol.strip():
+        if not isinstance(self.symbol, str) or not self.symbol.strip():
             raise ValueError("symbol must not be empty")
         Timeframe(self.timeframe)
         Side(self.side)
@@ -116,10 +125,16 @@ class Notification:
         _positive("target_price", self.target_price)
         if not self.stop_price < self.entry_price < self.target_price:
             raise ValueError("notification requires stop < entry < target")
-        if not 0.0 <= self.confidence <= 1.0:
+        if (
+            isinstance(self.confidence, bool)
+            or not isinstance(self.confidence, (int, float))
+            or not 0.0 <= self.confidence <= 1.0
+        ):
             raise ValueError("confidence must be inside [0, 1]")
-        if not self.rationale.strip():
+        if not isinstance(self.rationale, str) or not self.rationale.strip():
             raise ValueError("rationale must not be empty")
+        _integer("created_at_ms", self.created_at_ms)
+        _integer("expires_at_ms", self.expires_at_ms)
         if self.created_at_ms <= 0:
             raise ValueError("created_at_ms must be positive")
         if self.expires_at_ms <= self.created_at_ms:
@@ -135,6 +150,10 @@ class Notification:
             raise ValueError("approved size must not be negative")
         if self.risk_amount < 0 or self.reward_risk < 0:
             raise ValueError("risk figures must not be negative")
+        if not isinstance(self.approved, bool):
+            raise ValueError("approved must be a boolean")
+        if any(not isinstance(reason, str) or not reason.strip() for reason in self.reasons):
+            raise ValueError("rejection reasons must be non-empty strings")
         if self.approved and self.reasons:
             raise ValueError("an approved notification cannot carry rejection reasons")
         if not self.approved and not self.reasons:
@@ -162,7 +181,12 @@ class PaperTrade:
     realized_pnl: Decimal | None = None
 
     def __post_init__(self) -> None:
-        if not self.signal_id.strip() or not self.symbol.strip():
+        if (
+            not isinstance(self.signal_id, str)
+            or not self.signal_id.strip()
+            or not isinstance(self.symbol, str)
+            or not self.symbol.strip()
+        ):
             raise ValueError("paper trade needs a signal id and symbol")
         _positive("quantity", self.quantity)
         _positive("entry_price", self.entry_price)
@@ -170,6 +194,9 @@ class PaperTrade:
         _positive("target_price", self.target_price)
         if not self.stop_price < self.entry_price < self.target_price:
             raise ValueError("paper trade requires stop < entry < target")
+        _integer("opened_at_ms", self.opened_at_ms)
+        if self.closed_at_ms is not None:
+            _integer("closed_at_ms", self.closed_at_ms)
         if self.opened_at_ms <= 0:
             raise ValueError("opened_at_ms must be positive")
         closed_fields = (self.closed_at_ms, self.exit_price, self.exit_reason, self.realized_pnl)
@@ -201,12 +228,13 @@ class PendingExit:
     realized_pnl: Decimal
 
     def __post_init__(self) -> None:
-        if not self.signal_id.strip():
+        if not isinstance(self.signal_id, str) or not self.signal_id.strip():
             raise ValueError("pending exit needs a signal id")
         _positive("exit_price", self.exit_price)
         _finite("realized_pnl", self.realized_pnl)
         if self.exit_reason not in {"stop", "target"}:
             raise ValueError("pending exit reason must be stop or target")
+        _integer("closed_at_ms", self.closed_at_ms)
         if self.closed_at_ms <= 0:
             raise ValueError("pending exit closed_at_ms must be positive")
 
@@ -220,6 +248,19 @@ class DeliveryRecord:
     payload_json: str
     recorded_at_ms: int
     error: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.signal_id, str) or not self.signal_id.strip():
+            raise ValueError("delivery record needs a signal id")
+        if not isinstance(self.status, DeliveryStatus):
+            raise ValueError("delivery record status must be a DeliveryStatus")
+        if not isinstance(self.payload_json, str):
+            raise ValueError("delivery record payload must be a string")
+        _integer("recorded_at_ms", self.recorded_at_ms)
+        if self.recorded_at_ms <= 0:
+            raise ValueError("recorded_at_ms must be positive")
+        if self.error is not None and not isinstance(self.error, str):
+            raise ValueError("delivery record error must be a string")
 
 
 @dataclass(frozen=True, slots=True)
@@ -247,8 +288,9 @@ class RetryOutcome:
     error: str | None = None
 
     def __post_init__(self) -> None:
-        if not self.signal_id.strip():
+        if not isinstance(self.signal_id, str) or not self.signal_id.strip():
             raise ValueError("signal_id must not be empty")
+        _integer("attempts", self.attempts)
         if self.attempts < 1:
             raise ValueError("attempts must be positive")
         if self.status not in {DeliveryStatus.DELIVERED, DeliveryStatus.FAILED}:

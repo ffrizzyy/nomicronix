@@ -133,7 +133,7 @@ class DeliveryStore:
                 raise StoreError(
                     f"delivery database {path} cannot be opened read-only: {exc}"
                 ) from exc
-            missing = {"deliveries", "paper_trades"} - tables
+            missing = {"deliveries", "paper_trades", "pending_exits"} - tables
             if missing:
                 self._conn.close()
                 raise StoreError(
@@ -222,13 +222,20 @@ class DeliveryStore:
         rows = self._conn.execute(
             "SELECT status, COUNT(*) AS n FROM deliveries GROUP BY status"
         ).fetchall()
-        counts = {str(row["status"]): int(row["n"]) for row in rows}
+        counts: dict[DeliveryStatus, int] = {}
+        for row in rows:
+            raw_status = str(row["status"])
+            try:
+                status = DeliveryStatus(raw_status)
+            except ValueError as exc:
+                raise StoreError(f"delivery status {raw_status!r} is corrupt") from exc
+            counts[status] = counts.get(status, 0) + int(row["n"])
         return DeliveryTotals(
             total=sum(counts.values()),
-            delivered=counts.get(DeliveryStatus.DELIVERED.value, 0),
-            rejected=counts.get(DeliveryStatus.REJECTED.value, 0),
-            pending=counts.get(DeliveryStatus.PENDING.value, 0),
-            failed=counts.get(DeliveryStatus.FAILED.value, 0),
+            delivered=counts.get(DeliveryStatus.DELIVERED, 0),
+            rejected=counts.get(DeliveryStatus.REJECTED, 0),
+            pending=counts.get(DeliveryStatus.PENDING, 0),
+            failed=counts.get(DeliveryStatus.FAILED, 0),
         )
 
     def put_trade(self, trade: PaperTrade) -> None:

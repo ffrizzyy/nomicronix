@@ -150,6 +150,12 @@ def test_notification_rejects_non_finite_decimals(field: str, value: Decimal) ->
         Notification(**{**_fields(notification), field: value})
 
 
+@pytest.mark.parametrize("value", [1, 0, "true", None])
+def test_notification_approved_must_be_a_boolean(value: object) -> None:
+    with pytest.raises(ValueError, match="boolean"):
+        replace(make_notification(), approved=value)
+
+
 def test_paper_trade_rejects_non_finite_exit_fields() -> None:
     trade = _trade()
     with pytest.raises(ValueError, match="finite"):
