@@ -83,8 +83,10 @@ whose cancel probe fails or still reports the order open is left unresolved as
 an `error` event instead of being journaled as a close; the risk position stays
 open and the next run recovers it. A fill refused by the risk book during a
 cancel apply or close is journaled as an error too, so the remaining orders and
-positions still close. Any error, timeout, skip or partial sell makes the
-flatten incomplete and exits `3`.
+positions still close. Each close reports its requested/filled quantity, average
+price, fee and base-asset fee; a close covers the requested quantity when
+`filled_quantity + base_fee` does, matching the risk book. Any error, timeout,
+skip or partial sell makes the flatten incomplete and exits `3`.
 
 Each sell attempt gets its own client order id (`flatten:{signal_id}:{attempt}`)
 and is journaled as a `flattened` `sell` event before the exchange call. Before

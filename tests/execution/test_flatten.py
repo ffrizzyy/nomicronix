@@ -92,6 +92,43 @@ def test_flatten_sells_the_open_position_and_reports_the_close() -> None:
         harness.close()
 
 
+def test_flatten_counts_a_base_asset_fee_as_part_of_the_close() -> None:
+    harness, signal, intent = filled_harness()
+    try:
+        client_id = intent_id_for(f"flatten:{signal.signal_id}:0")
+        harness.adapter.queue(
+            client_id,
+            make_order(
+                client_order_id=client_id,
+                exchange_order_id="ex-sell-base-fee",
+                side="sell",
+                status=OrderStatus.CLOSED,
+                quantity="1",
+                filled_quantity="0.99",
+                average_price="100",
+                fee="0.01",
+                fee_currency="BTC",
+                raw_status="closed",
+            ),
+        )
+
+        flattened = harness.service.flatten("FLATTEN NOW")
+
+        assert flattened.errors == ()
+        assert flattened.skipped == ()
+        assert flattened.timed_out == ()
+        assert len(flattened.closed) == 1
+        closed = flattened.closed[0]
+        assert closed.requested_quantity == Decimal("1")
+        assert closed.filled_quantity == Decimal("0.99")
+        assert closed.base_fee == Decimal("0.01")
+        assert harness.risk.positions() == ()
+        events = harness.store.events_for(intent.intent_id)
+        assert events[-1].payload["base_fee"] == "0.01"
+    finally:
+        harness.close()
+
+
 def test_flatten_works_while_the_kill_switch_is_engaged() -> None:
     harness, _, _ = filled_harness()
     try:

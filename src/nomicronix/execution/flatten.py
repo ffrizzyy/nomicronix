@@ -41,6 +41,7 @@ class ClosedPosition:
     filled_quantity: Decimal
     average_price: Decimal | None
     fee: Decimal
+    base_fee: Decimal = Decimal("0")
 
 
 @dataclass(frozen=True, slots=True)
@@ -433,6 +434,7 @@ def _recover_flatten_sells(
                     filled_quantity=filled,
                     average_price=order.average_price,
                     fee=order.fee,
+                    base_fee=base_fee,
                 )
             )
             store.append_event(
@@ -1085,6 +1087,7 @@ def flatten(
                     filled_quantity=filled,
                     average_price=order.average_price,
                     fee=order.fee,
+                    base_fee=base_fee,
                 )
             )
             store.append_event(

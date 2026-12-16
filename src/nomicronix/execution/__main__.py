@@ -311,6 +311,7 @@ def _run_flatten(args: argparse.Namespace) -> int:
                     None if closed.average_price is None else str(closed.average_price)
                 ),
                 "fee": str(closed.fee),
+                "base_fee": str(closed.base_fee),
             }
             for closed in result.closed
         ],
@@ -349,7 +350,10 @@ def _run_flatten(args: argparse.Namespace) -> int:
         bool(result.errors)
         or bool(result.timed_out)
         or bool(result.skipped)
-        or any(closed.filled_quantity < closed.requested_quantity for closed in result.closed)
+        or any(
+            closed.filled_quantity + closed.base_fee < closed.requested_quantity
+            for closed in result.closed
+        )
     )
     return 3 if incomplete else 0
 

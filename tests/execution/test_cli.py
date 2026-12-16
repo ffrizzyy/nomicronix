@@ -10,7 +10,12 @@ import pytest
 
 import nomicronix.execution.__main__ as cli
 from nomicronix.execution.adapter import credentials_from_env
-from nomicronix.execution.models import ExchangeError, IntentState, OrderStatus
+from nomicronix.execution.models import (
+    ExchangeError,
+    IntentState,
+    OrderStatus,
+    intent_id_for,
+)
 from nomicronix.execution.store import ExecutionStore
 from nomicronix.strategy_engine.models import SignalCandidate
 from tests.execution.fakes import NOW_MS, FakeAdapter, make_order
@@ -404,6 +409,80 @@ def test_flatten_with_an_error_exits_three(
             "message": "offline",
         }
     ]
+
+
+def test_flatten_counts_a_base_fee_as_complete_and_exits_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    fake = FakeAdapter()
+    fake.set_ticker("BTC/USDT", bid="100", ask="100.1", at_ms=NOW_MS)
+    monkeypatch.setattr(cli, "build_adapter", lambda config, *, require_private: fake)
+    monkeypatch.setattr(cli, "credentials_from_env", lambda: ("test-key-1234", "test-secret"))
+    config = write_config(tmp_path)
+    signals = write_signals(tmp_path / "signals.json", [recent_candidate()])
+    assert (
+        cli.main(["shadow", "--signals", str(signals), *storage(tmp_path), "--config", str(config)])
+        == 0
+    )
+    store = ExecutionStore(tmp_path / "execution.sqlite")
+    try:
+        intent = store.list_intents()[0]
+    finally:
+        store.close()
+    assert (
+        cli.main(
+            [
+                "submit",
+                "--intent",
+                intent.intent_id,
+                "--confirm",
+                "PLACE ORDER",
+                "--live",
+                *storage(tmp_path),
+                "--config",
+                str(config),
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    fake.balance_map = {"BTC": Decimal("1")}
+    client_id = intent_id_for(f"flatten:{intent.signal_id}:0")
+    fake.queue(
+        client_id,
+        make_order(
+            client_order_id=client_id,
+            exchange_order_id="ex-sell-base-fee",
+            side="sell",
+            status=OrderStatus.CLOSED,
+            quantity="1",
+            filled_quantity="0.99",
+            average_price="100",
+            fee="0.01",
+            fee_currency="BTC",
+            raw_status="closed",
+        ),
+    )
+
+    code = cli.main(
+        [
+            "flatten",
+            "--confirm",
+            "FLATTEN NOW",
+            "--json",
+            *storage(tmp_path),
+            "--config",
+            str(config),
+        ]
+    )
+
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["errors"] == []
+    assert Decimal(payload["closed"][0]["requested_quantity"]) == Decimal("1")
+    assert Decimal(payload["closed"][0]["filled_quantity"]) == Decimal("0.99")
+    assert Decimal(payload["closed"][0]["base_fee"]) == Decimal("0.01")
 
 
 def test_a_broken_config_exits_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:

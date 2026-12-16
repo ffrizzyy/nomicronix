@@ -201,8 +201,10 @@ These are the reason the module exists. Each is enforced, not documented away.
   because it only reduces exposure, and it works while the kill switch is
   engaged for the same reason. Unknown exchange orders are canceled too and
   journaled under a synthetic `nx-unknown-{client_id}` intent. The reported
-  skipped signal ids also carry a `skipped_reasons` map. An incomplete flatten
-  (error, timeout, skip or partial sell) exits `3`. Each sell attempt has a
+  skipped signal ids also carry a `skipped_reasons` map. Each close reports its
+  requested/filled quantity, average price, fee and `base_fee`; it covers the
+  requested quantity when `filled_quantity + base_fee` does. An incomplete
+  flatten (error, timeout, skip or partial sell) exits `3`. Each sell attempt has a
   unique client order id (`flatten:{signal_id}:{attempt}`) and journals a
   `flattened` `sell` event before the exchange call; close fills are keyed by
   exchange order id so retrying after a partial fill records a separate close.
@@ -239,7 +241,8 @@ aggregates the pieces and reports each increment once:
   currency that is neither base nor quote fail closed with
   `unsupported_fee_currency`. A base fee on an OPEN reduces the position quantity
   (`quantity - base_fee`) while the approval consumes the gross quantity; on a
-  CLOSE the effective reduction is `quantity + base_fee`. Base fees are valued at
+  CLOSE the effective reduction is `quantity + base_fee`, and a flatten close
+  counts that reduction as complete. Base fees are valued at
   the fill price in cash and realized P&L. Fee currency changes between
   snapshots are rejected as `bad_fill`.
 
