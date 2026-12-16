@@ -132,6 +132,18 @@ def test_empty_curve_returns_empty_metrics() -> None:
     assert metrics.fees_paid == Decimal(0)
 
 
+def test_cagr_overflow_is_reported_as_none() -> None:
+    short_curve = (
+        EquityPoint(time_ms=0, equity=Decimal("1000"), exposed=False),
+        EquityPoint(time_ms=60_000, equity=Decimal("1100"), exposed=True),
+    )
+
+    metrics = compute_metrics([], short_curve, Decimal("1000"), "1d")
+
+    assert metrics.total_return == pytest.approx(0.1)
+    assert metrics.cagr is None
+
+
 def test_downhill_equity_has_negative_return() -> None:
     metrics = compute_metrics([], curve("1000", "800"), Decimal("1000"), "1d")
     assert metrics.total_return == pytest.approx(-0.2)

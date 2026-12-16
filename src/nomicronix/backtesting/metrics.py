@@ -32,7 +32,12 @@ def compute_metrics(
     elapsed_ms = equity_curve[-1].time_ms - equity_curve[0].time_ms
     elapsed_years = elapsed_ms / _MS_PER_YEAR if elapsed_ms > 0 else 0.0
     if elapsed_years > 0 and initial > 0 and final > 0:
-        cagr = (final / initial) ** (1 / elapsed_years) - 1
+        try:
+            cagr = (final / initial) ** (1 / elapsed_years) - 1
+        except OverflowError:
+            cagr = None
+        if cagr is not None and not math.isfinite(cagr):
+            cagr = None
     else:
         cagr = None
 
