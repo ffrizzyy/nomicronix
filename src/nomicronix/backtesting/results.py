@@ -168,10 +168,23 @@ def write_result(
     if destination.exists() and not force:
         raise FileExistsError(f"{destination} already exists; pass --force to replace it")
     destination.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(to_payload(result), indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+    text = (
+        json.dumps(
+            to_payload(result),
+            indent=2,
+            sort_keys=True,
+            ensure_ascii=False,
+            allow_nan=False,
+        )
+        + "\n"
+    )
     temporary = destination.with_name(destination.name + ".tmp")
-    temporary.write_text(text, encoding="utf-8")
-    os.replace(temporary, destination)
+    try:
+        temporary.write_text(text, encoding="utf-8")
+        os.replace(temporary, destination)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
     return destination
 
 
