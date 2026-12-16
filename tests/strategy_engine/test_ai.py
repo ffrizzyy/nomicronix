@@ -41,7 +41,10 @@ def test_ai_proposal_converts_to_a_validated_idea() -> None:
         {"confidence": -0.1},
         {"confidence": 1.1},
         {"rationale": " "},
+        {"rationale": None},
         {"model_id": ""},
+        {"model_id": None},
+        {"model_id": 7},
     ],
 )
 def test_invalid_ai_proposal_is_rejected(overrides: dict[str, object]) -> None:

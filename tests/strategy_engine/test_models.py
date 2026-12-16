@@ -73,6 +73,12 @@ def test_valid_idea_and_candidate() -> None:
         {"confidence": float("nan")},
         {"rationale": "   "},
         {"rationale": ""},
+        {"rationale": None},
+        {"rationale": 123},
+        {"features": None},
+        {"features": ["atr"]},
+        {"features": {1: "2.5"}},
+        {"features": {"atr": 2.5}},
     ],
 )
 def test_invalid_idea_is_rejected(overrides: dict[str, object]) -> None:
@@ -96,6 +102,10 @@ def test_invalid_idea_is_rejected(overrides: dict[str, object]) -> None:
         {"stop_price": Decimal("Infinity")},
         {"confidence": 2.0},
         {"rationale": " "},
+        {"rationale": None},
+        {"features": None},
+        {"features": {"atr": 2.5}},
+        {"side": "buy"},
     ],
 )
 def test_invalid_candidate_is_rejected(overrides: dict[str, object]) -> None:

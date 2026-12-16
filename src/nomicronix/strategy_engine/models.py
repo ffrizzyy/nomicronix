@@ -45,6 +45,21 @@ def validate_confidence(value: float) -> None:
         raise ProposalError(f"confidence must be inside [0, 1], got {value!r}")
 
 
+def validate_text(name: str, value: str) -> None:
+    if not isinstance(value, str) or not value.strip():
+        raise ProposalError(f"{name} must not be empty")
+
+
+def validate_features(features: Mapping[str, str]) -> None:
+    if not isinstance(features, Mapping):
+        raise ProposalError("features must be a mapping")
+    for key, value in features.items():
+        if not isinstance(key, str):
+            raise ProposalError("feature keys must be strings")
+        if not isinstance(value, str):
+            raise ProposalError(f"feature {key!r} must be a string")
+
+
 def validate_geometry(entry: Decimal, stop: Decimal, target: Decimal) -> None:
     """Enforce a long-only idea: positive prices, stop below entry, target above."""
     _positive("entry_price", entry)
@@ -70,8 +85,8 @@ class SignalIdea:
     def __post_init__(self) -> None:
         validate_geometry(self.entry_price, self.stop_price, self.target_price)
         validate_confidence(self.confidence)
-        if not self.rationale.strip():
-            raise ProposalError("rationale must not be empty")
+        validate_text("rationale", self.rationale)
+        validate_features(self.features)
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,8 +123,8 @@ class SignalCandidate:
             raise ProposalError(str(exc)) from exc
         validate_geometry(self.entry_price, self.stop_price, self.target_price)
         validate_confidence(self.confidence)
-        if not self.rationale.strip():
-            raise ProposalError("rationale must not be empty")
+        validate_text("rationale", self.rationale)
+        validate_features(self.features)
         for name, value in (
             ("created_at_ms", self.created_at_ms),
             ("expires_at_ms", self.expires_at_ms),

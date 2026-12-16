@@ -11,10 +11,10 @@ from decimal import Decimal
 from typing import Protocol
 
 from nomicronix.strategy_engine.models import (
-    ProposalError,
     SignalIdea,
     validate_confidence,
     validate_geometry,
+    validate_text,
 )
 from nomicronix.strategy_engine.views import CandleView
 
@@ -67,10 +67,8 @@ class AIProposal:
     def __post_init__(self) -> None:
         validate_geometry(self.entry_price, self.stop_price, self.target_price)
         validate_confidence(self.confidence)
-        if not self.rationale.strip():
-            raise ProposalError("rationale must not be empty")
-        if not self.model_id.strip():
-            raise ProposalError("model_id must not be empty")
+        validate_text("rationale", self.rationale)
+        validate_text("model_id", self.model_id)
 
     def to_idea(self) -> SignalIdea:
         return SignalIdea(
