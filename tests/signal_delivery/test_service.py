@@ -754,3 +754,53 @@ def test_tick_rejects_non_finite_prices_without_mutating(harness: Harness, price
     assert trade is not None and trade.is_open
     assert harness.delivery_store.get_pending_exit(signal.signal_id) is None
     assert harness.risk.status().open_positions == 1
+
+
+def test_tick_and_retry_reject_wrongly_typed_arguments(harness: Harness) -> None:
+    with pytest.raises(ValueError, match="Decimal"):
+        harness.service.tick({"BTC/USDT": "100"})  # type: ignore[dict-item]
+    with pytest.raises(ValueError, match="integer"):
+        harness.service.tick({"BTC/USDT": Decimal("100")}, now_ms=True)
+    with pytest.raises(ValueError, match="integer"):
+        harness.service.retry_outbox(max_attempts=True)
+    with pytest.raises(ValueError, match="integer"):
+        harness.service.retry_outbox(backoff_ms="100")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("exit_price", "exit_reason", "closed_at_ms", "realized_pnl", "message"),
+    [
+        ("115", "target", None, "999", "pnl"),
+        ("115", "target", 1, "15", "opened"),
+        ("110", "target", None, "10", "target"),
+        ("96", "stop", None, "-4", "stop"),
+    ],
+)
+def test_tick_fails_closed_on_an_inconsistent_pending_exit(
+    harness: Harness,
+    exit_price: str,
+    exit_reason: str,
+    closed_at_ms: int | None,
+    realized_pnl: str,
+    message: str,
+) -> None:
+    from nomicronix.signal_delivery.models import PendingExit, StoreError
+
+    signal = make_candidate()
+    harness.service.deliver(signal)
+    at_ms = signal.created_at_ms + 60_000
+    pending = PendingExit(
+        signal_id=signal.signal_id,
+        exit_price=Decimal(exit_price),
+        exit_reason=exit_reason,
+        closed_at_ms=at_ms if closed_at_ms is None else closed_at_ms,
+        realized_pnl=Decimal(realized_pnl),
+    )
+    harness.delivery_store.put_pending_exit(pending)
+
+    with pytest.raises(StoreError, match=message):
+        harness.service.tick({"BTC/USDT": Decimal("105")}, now_ms=at_ms)
+
+    trade = harness.delivery_store.get_trade(signal.signal_id)
+    assert trade is not None and trade.is_open
+    assert harness.risk.status().open_positions == 1

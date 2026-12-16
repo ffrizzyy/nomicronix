@@ -208,6 +208,8 @@ class PaperTrade:
             raise ValueError("exit_reason must be stop or target")
         _finite("exit_price", self.exit_price)
         _finite("realized_pnl", self.realized_pnl)
+        if self.closed_at_ms is not None and self.closed_at_ms <= self.opened_at_ms:
+            raise ValueError("closed_at_ms must be after opened_at_ms")
 
     @property
     def is_open(self) -> bool:

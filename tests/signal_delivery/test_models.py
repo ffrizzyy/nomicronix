@@ -95,6 +95,14 @@ def test_paper_trade_is_either_open_or_closed() -> None:
             exit_reason="trailing",
             realized_pnl=Decimal("15"),
         )
+    with pytest.raises(ValueError, match="closed_at_ms"):
+        replace(
+            trade,
+            closed_at_ms=trade.opened_at_ms,
+            exit_price=Decimal("115"),
+            exit_reason="target",
+            realized_pnl=Decimal("15"),
+        )
     assert trade.is_open
     assert trade.pnl_at(Decimal("110")) == Decimal("10")
 

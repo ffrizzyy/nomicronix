@@ -310,8 +310,12 @@ class DeliveryService:
         self, *, max_attempts: int = 3, backoff_ms: int = 1000
     ) -> tuple[RetryOutcome, ...]:
         """Retry pending or failed outbox rows with bounded exponential backoff."""
+        if isinstance(max_attempts, bool) or not isinstance(max_attempts, int):
+            raise ValueError("max_attempts must be an integer")
         if max_attempts < 1:
             raise ValueError("max_attempts must be positive")
+        if isinstance(backoff_ms, bool) or not isinstance(backoff_ms, int):
+            raise ValueError("backoff_ms must be an integer")
         if backoff_ms < 0:
             raise ValueError("backoff_ms must not be negative")
         outcomes: list[RetryOutcome] = []
@@ -352,14 +356,22 @@ class DeliveryService:
         if not prices:
             raise ValueError("at least one price is required")
         for symbol, price in prices.items():
+            if not isinstance(symbol, str):
+                raise ValueError("price symbol must be a string")
             if not symbol.strip():
                 raise ValueError("price symbol must not be empty")
+            if not isinstance(price, Decimal):
+                raise ValueError(f"price for {symbol} must be a Decimal")
             if not price.is_finite():
                 raise ValueError(f"price for {symbol} must be finite")
             if price <= 0:
                 raise ValueError(f"price for {symbol} must be positive")
 
         now = self._clock() if now_ms is None else now_ms
+        if isinstance(now, bool) or not isinstance(now, int):
+            raise ValueError("tick time must be an integer")
+        if now <= 0:
+            raise ValueError("tick time must be positive")
         last_mark_ms = self._risk.status(now_ms=now).last_mark_ms
         if now < last_mark_ms:
             raise ValueError(f"tick time {now} is earlier than the last mark {last_mark_ms}")
@@ -386,6 +398,7 @@ class DeliveryService:
                     realized_pnl=trade.pnl_at(exit_price),
                 )
                 self._store.put_pending_exit(pending)
+            self._validate_pending_exit(trade, pending)
 
             self._risk.record_fill(
                 trade.signal_id,
@@ -413,3 +426,16 @@ class DeliveryService:
 
         self._risk.mark(prices, now_ms=now)
         return TickResult(closed=tuple(closed), still_open=tuple(self._store.open_trades()))
+
+    def _validate_pending_exit(self, trade: PaperTrade, pending: PendingExit) -> None:
+        if pending.signal_id != trade.signal_id:
+            raise StoreError(f"pending exit signal {pending.signal_id} does not match the trade")
+        if pending.closed_at_ms <= trade.opened_at_ms:
+            raise StoreError(f"pending exit for {trade.signal_id} is not after the trade opened")
+        if pending.exit_reason == "stop":
+            if pending.exit_price > trade.stop_price:
+                raise StoreError(f"pending stop exit for {trade.signal_id} is above the stop")
+        elif pending.exit_price != trade.target_price:
+            raise StoreError(f"pending target exit for {trade.signal_id} is not at the target")
+        if pending.realized_pnl != trade.pnl_at(pending.exit_price):
+            raise StoreError(f"pending exit pnl for {trade.signal_id} does not match the trade")
