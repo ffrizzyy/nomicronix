@@ -138,6 +138,23 @@ def test_unknown_event_type_is_a_store_error(tmp_path) -> None:
         reopened.close()
 
 
+@pytest.mark.parametrize("value", ["oops", 0])
+def test_corrupt_event_timestamp_is_a_store_error(tmp_path, value: object) -> None:
+    path = tmp_path / "execution.sqlite"
+    store = ExecutionStore(path)
+    store.create_intent(make_intent(), event=created())
+    store.close()
+
+    with _sqlite(path) as conn:
+        conn.execute("UPDATE events SET at_ms = ?", (value,))
+    reopened = ExecutionStore(path)
+    try:
+        with pytest.raises(StoreError, match="corrupt"):
+            reopened.events_for(intent_id_for("sig-1"))
+    finally:
+        reopened.close()
+
+
 def test_corrupt_decimal_is_a_store_error(tmp_path) -> None:
     path = tmp_path / "execution.sqlite"
     store = ExecutionStore(path)

@@ -114,7 +114,7 @@ def _intent_from_row(row: sqlite3.Row) -> OrderIntent:
                 None if row["exchange_order_id"] is None else str(row["exchange_order_id"])
             ),
         )
-    except (ValueError, ArithmeticError) as exc:
+    except (ArithmeticError, TypeError, ValueError) as exc:
         raise StoreError(f"intent {row['intent_id']} is corrupt: {exc}") from exc
 
 
@@ -144,7 +144,7 @@ def _order_from_row(row: sqlite3.Row) -> ExchangeOrder:
                 else None
             ),
         )
-    except (ValueError, ArithmeticError) as exc:
+    except (ArithmeticError, TypeError, ValueError) as exc:
         raise StoreError(f"order {row['client_order_id']} is corrupt: {exc}") from exc
 
 
@@ -159,12 +159,15 @@ def _event_from_row(row: sqlite3.Row) -> OrderEvent:
         raise StoreError(f"event {row['id']} has an invalid payload") from exc
     if not isinstance(payload, dict):
         raise StoreError(f"event {row['id']} payload must be an object")
-    return OrderEvent(
-        intent_id=str(row["intent_id"]),
-        event_type=event_type,
-        at_ms=int(row["at_ms"]),
-        payload={str(key): value for key, value in payload.items()},
-    )
+    try:
+        return OrderEvent(
+            intent_id=str(row["intent_id"]),
+            event_type=event_type,
+            at_ms=int(row["at_ms"]),
+            payload={str(key): value for key, value in payload.items()},
+        )
+    except (ArithmeticError, TypeError, ValueError) as exc:
+        raise StoreError(f"event {row['id']} is corrupt: {exc}") from exc
 
 
 class ExecutionStore:
