@@ -56,24 +56,60 @@ CREATE TABLE IF NOT EXISTS pending_exits (
 """
 
 
-def _decimal(value: str) -> Decimal:
-    return Decimal(str(value))
+def _text(raw: object, field: str) -> str:
+    if not isinstance(raw, str):
+        raise ValueError(f"{field} must be text")
+    return raw
+
+
+def _decimal(raw: object, field: str) -> Decimal:
+    if not isinstance(raw, str):
+        raise ValueError(f"{field} must be decimal text")
+    value = Decimal(raw)
+    if not value.is_finite():
+        raise ValueError(f"{field} must be finite")
+    return value
+
+
+def _integer(raw: object, field: str) -> int:
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise ValueError(f"{field} must be an integer")
+    return raw
 
 
 def _trade_from_row(row: sqlite3.Row) -> PaperTrade:
     try:
+        signal_id = _text(row["signal_id"], "signal_id")
+        symbol = _text(row["symbol"], "symbol")
+        quantity = _decimal(row["quantity"], "quantity")
+        entry_price = _decimal(row["entry_price"], "entry_price")
+        stop_price = _decimal(row["stop_price"], "stop_price")
+        target_price = _decimal(row["target_price"], "target_price")
+        opened_at_ms = _integer(row["opened_at_ms"], "opened_at_ms")
+        closed_at_ms = (
+            None if row["closed_at_ms"] is None else _integer(row["closed_at_ms"], "closed_at_ms")
+        )
+        exit_price = (
+            None if row["exit_price"] is None else _decimal(row["exit_price"], "exit_price")
+        )
+        exit_reason = (
+            None if row["exit_reason"] is None else _text(row["exit_reason"], "exit_reason")
+        )
+        realized_pnl = (
+            None if row["realized_pnl"] is None else _decimal(row["realized_pnl"], "realized_pnl")
+        )
         return PaperTrade(
-            signal_id=str(row["signal_id"]),
-            symbol=str(row["symbol"]),
-            quantity=_decimal(row["quantity"]),
-            entry_price=_decimal(row["entry_price"]),
-            stop_price=_decimal(row["stop_price"]),
-            target_price=_decimal(row["target_price"]),
-            opened_at_ms=int(row["opened_at_ms"]),
-            closed_at_ms=None if row["closed_at_ms"] is None else int(row["closed_at_ms"]),
-            exit_price=None if row["exit_price"] is None else _decimal(row["exit_price"]),
-            exit_reason=None if row["exit_reason"] is None else str(row["exit_reason"]),
-            realized_pnl=None if row["realized_pnl"] is None else _decimal(row["realized_pnl"]),
+            signal_id=signal_id,
+            symbol=symbol,
+            quantity=quantity,
+            entry_price=entry_price,
+            stop_price=stop_price,
+            target_price=target_price,
+            opened_at_ms=opened_at_ms,
+            closed_at_ms=closed_at_ms,
+            exit_price=exit_price,
+            exit_reason=exit_reason,
+            realized_pnl=realized_pnl,
         )
     except (ArithmeticError, TypeError, ValueError) as exc:
         raise StoreError(f"paper trade {row['signal_id']} is corrupt: {exc}") from exc
@@ -82,11 +118,11 @@ def _trade_from_row(row: sqlite3.Row) -> PaperTrade:
 def _pending_exit_from_row(row: sqlite3.Row) -> PendingExit:
     try:
         return PendingExit(
-            signal_id=str(row["signal_id"]),
-            exit_price=_decimal(row["exit_price"]),
-            exit_reason=str(row["exit_reason"]),
-            closed_at_ms=int(row["closed_at_ms"]),
-            realized_pnl=_decimal(row["realized_pnl"]),
+            signal_id=_text(row["signal_id"], "signal_id"),
+            exit_price=_decimal(row["exit_price"], "exit_price"),
+            exit_reason=_text(row["exit_reason"], "exit_reason"),
+            closed_at_ms=_integer(row["closed_at_ms"], "closed_at_ms"),
+            realized_pnl=_decimal(row["realized_pnl"], "realized_pnl"),
         )
     except (ArithmeticError, TypeError, ValueError) as exc:
         raise StoreError(f"pending exit {row['signal_id']} is corrupt: {exc}") from exc
@@ -94,12 +130,13 @@ def _pending_exit_from_row(row: sqlite3.Row) -> PendingExit:
 
 def _delivery_from_row(row: sqlite3.Row) -> DeliveryRecord:
     try:
+        raw_status = _text(row["status"], "status")
         return DeliveryRecord(
-            signal_id=str(row["signal_id"]),
-            status=DeliveryStatus(str(row["status"])),
-            payload_json=str(row["payload_json"]),
-            recorded_at_ms=int(row["recorded_at_ms"]),
-            error=None if row["error"] is None else str(row["error"]),
+            signal_id=_text(row["signal_id"], "signal_id"),
+            status=DeliveryStatus(raw_status),
+            payload_json=_text(row["payload_json"], "payload_json"),
+            recorded_at_ms=_integer(row["recorded_at_ms"], "recorded_at_ms"),
+            error=None if row["error"] is None else _text(row["error"], "error"),
         )
     except (ArithmeticError, TypeError, ValueError) as exc:
         raise StoreError(f"delivery {row['signal_id']} is corrupt: {exc}") from exc
@@ -224,12 +261,17 @@ class DeliveryStore:
         ).fetchall()
         counts: dict[DeliveryStatus, int] = {}
         for row in rows:
-            raw_status = str(row["status"])
+            raw_status = row["status"]
+            if not isinstance(raw_status, str):
+                raise StoreError(f"delivery status {raw_status!r} is corrupt")
             try:
                 status = DeliveryStatus(raw_status)
             except ValueError as exc:
                 raise StoreError(f"delivery status {raw_status!r} is corrupt") from exc
-            counts[status] = counts.get(status, 0) + int(row["n"])
+            count = row["n"]
+            if isinstance(count, bool) or not isinstance(count, int):
+                raise StoreError("delivery totals are corrupt")
+            counts[status] = counts.get(status, 0) + count
         return DeliveryTotals(
             total=sum(counts.values()),
             delivered=counts.get(DeliveryStatus.DELIVERED, 0),

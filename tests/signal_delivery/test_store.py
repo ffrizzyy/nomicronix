@@ -8,6 +8,7 @@ from nomicronix.signal_delivery.models import (
     DeliveryStatus,
     DeliveryTotals,
     PaperTrade,
+    PendingExit,
     StoreError,
 )
 from nomicronix.signal_delivery.render import render_json
@@ -271,6 +272,95 @@ def test_corrupt_pending_exit_row_raises_store_error() -> None:
         )
         with pytest.raises(StoreError, match="corrupt"):
             store.get_pending_exit("bad")
+        with pytest.raises(StoreError, match="corrupt"):
+            store.list_pending_exits()
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("status", b"DELIVERED"),
+        ("payload_json", b"{}"),
+        ("recorded_at_ms", b"1"),
+        ("error", b"boom"),
+        ("status", "mystery"),
+    ],
+)
+def test_corrupt_delivery_field_types_raise_store_error(column: str, value: object) -> None:
+    store = DeliveryStore(":memory:")
+    try:
+        record = make_record()
+        store.put_delivery(record)
+        store._conn.execute(
+            f"UPDATE deliveries SET {column} = ? WHERE signal_id = ?",
+            (value, record.signal_id),
+        )
+        with pytest.raises(StoreError, match="corrupt"):
+            store.get_delivery(record.signal_id)
+        with pytest.raises(StoreError, match="corrupt"):
+            store.all_deliveries()
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("symbol", b"BTC/USDT"),
+        ("quantity", b"1"),
+        ("entry_price", b"100"),
+        ("opened_at_ms", b"1"),
+        ("closed_at_ms", b"1"),
+        ("exit_price", b"115"),
+        ("exit_reason", b"target"),
+        ("realized_pnl", b"15"),
+    ],
+)
+def test_corrupt_paper_trade_field_types_raise_store_error(column: str, value: object) -> None:
+    store = DeliveryStore(":memory:")
+    try:
+        trade = make_trade(closed=True)
+        store.put_trade(trade)
+        store._conn.execute(
+            f"UPDATE paper_trades SET {column} = ? WHERE signal_id = ?",
+            (value, trade.signal_id),
+        )
+        with pytest.raises(StoreError, match="corrupt"):
+            store.get_trade(trade.signal_id)
+        with pytest.raises(StoreError, match="corrupt"):
+            store.all_trades()
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("exit_price", b"115"),
+        ("exit_reason", b"target"),
+        ("closed_at_ms", b"1"),
+        ("realized_pnl", b"15"),
+    ],
+)
+def test_corrupt_pending_exit_field_types_raise_store_error(column: str, value: object) -> None:
+    store = DeliveryStore(":memory:")
+    try:
+        pending = PendingExit(
+            signal_id="sig-pending",
+            exit_price=Decimal("115"),
+            exit_reason="target",
+            closed_at_ms=1_000,
+            realized_pnl=Decimal("15"),
+        )
+        store.put_pending_exit(pending)
+        store._conn.execute(
+            f"UPDATE pending_exits SET {column} = ? WHERE signal_id = ?",
+            (value, pending.signal_id),
+        )
+        with pytest.raises(StoreError, match="corrupt"):
+            store.get_pending_exit(pending.signal_id)
         with pytest.raises(StoreError, match="corrupt"):
             store.list_pending_exits()
     finally:
