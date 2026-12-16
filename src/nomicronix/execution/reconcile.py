@@ -167,6 +167,11 @@ def reconcile(
             detail.append(f"unknown_order: {order.client_order_id} ({order.exchange_order_id})")
 
     balances = adapter.balances()
+    for asset, amount in balances.items():
+        if not isinstance(amount, Decimal) or not amount.is_finite() or amount < 0:
+            raise ExchangeError(
+                f"exchange reported an invalid balance for {asset}", code="bad_balance"
+            )
     positions = risk.positions(now_ms=now_ms)
     position_bases = {position.symbol.split("/")[0] for position in positions}
     for position in positions:

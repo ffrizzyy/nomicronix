@@ -479,3 +479,15 @@ def test_a_read_only_reconcile_reports_a_pending_terminal_update_without_applyin
         assert harness.store.event_count() == before
     finally:
         harness.close()
+
+
+@pytest.mark.parametrize("amount", [Decimal("NaN"), Decimal("Infinity"), Decimal("-1")])
+def test_an_invalid_exchange_balance_fails_closed(amount: Decimal) -> None:
+    harness = build(config=live_config())
+    try:
+        harness.adapter.balance_map = {"BTC": amount}
+        with pytest.raises(ExchangeError) as caught:
+            harness.service.reconcile()
+        assert caught.value.code == "bad_balance"
+    finally:
+        harness.close()

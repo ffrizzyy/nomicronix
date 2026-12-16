@@ -36,12 +36,18 @@ def _redact(message: str) -> str:
     return _REDACT.sub(r"\1=***", message)
 
 
-def _decimal(value: Any) -> Decimal:
-    return Decimal(str(value))
+def _parse_decimal(value: Any, *, field: str, code: str) -> Decimal:
+    try:
+        parsed = Decimal(str(value))
+    except (ArithmeticError, TypeError, ValueError) as exc:
+        raise ExchangeError(f"{field} is not a valid decimal", code=code) from exc
+    if not parsed.is_finite():
+        raise ExchangeError(f"{field} must be finite", code=code)
+    return parsed
 
 
-def _optional_decimal(value: Any) -> Decimal | None:
-    return None if value is None else _decimal(value)
+def _optional_decimal(value: Any, *, field: str, code: str) -> Decimal | None:
+    return None if value is None else _parse_decimal(value, field=field, code=code)
 
 
 @runtime_checkable
@@ -112,9 +118,11 @@ class CcxtAdapter:
             raw = self._client.fetch_ticker(symbol)
         except Exception as exc:
             raise _map_error(exc, "fetch_ticker") from exc
-        bid = _optional_decimal(raw.get("bid"))
-        ask = _optional_decimal(raw.get("ask"))
-        last = _optional_decimal(raw.get("last"))
+        if not isinstance(raw, dict):
+            raise ExchangeError(f"ticker for {symbol} is not a mapping", code="bad_ticker")
+        bid = _optional_decimal(raw.get("bid"), field="ticker bid", code="bad_ticker")
+        ask = _optional_decimal(raw.get("ask"), field="ticker ask", code="bad_ticker")
+        last = _optional_decimal(raw.get("last"), field="ticker last", code="bad_ticker")
         if bid is None or ask is None or last is None:
             raise ExchangeError(
                 f"ticker for {symbol} is missing bid, ask or last", code="bad_ticker"
@@ -127,7 +135,7 @@ class CcxtAdapter:
                 last=last,
                 at_ms=int(raw.get("timestamp") or utc_now_ms()),
             )
-        except (TypeError, ValueError) as exc:
+        except (ArithmeticError, TypeError, ValueError) as exc:
             raise ExchangeError(
                 f"ticker for {symbol} is invalid: {exc}", code="bad_ticker"
             ) from exc
@@ -253,6 +261,8 @@ class CcxtAdapter:
             raw = self._client.fetch_open_orders(symbol)
         except Exception as exc:
             raise _map_error(exc, "fetch_open_orders") from exc
+        if not isinstance(raw, (list, tuple)):
+            raise ExchangeError("open orders payload is not a list", code="bad_order")
         return [_order_from_ccxt(order) for order in raw]
 
     def balances(self) -> dict[str, Decimal]:
@@ -267,7 +277,12 @@ class CcxtAdapter:
         for asset, value in totals.items():
             if value is None:
                 continue
-            balances[str(asset)] = _decimal(value)
+            amount = _parse_decimal(value, field=f"balance for {asset}", code="bad_balance")
+            if amount < 0:
+                raise ExchangeError(
+                    f"exchange reported a negative balance for {asset}", code="bad_balance"
+                )
+            balances[str(asset)] = amount
         return balances
 
 
@@ -284,6 +299,8 @@ _STATUS = {
 def _order_from_ccxt(
     raw: dict[str, Any], *, fallback_client_id: str | None = None
 ) -> ExchangeOrder:
+    if not isinstance(raw, dict):
+        raise ExchangeError("order payload is not a mapping", code="bad_order")
     status_raw = str(raw.get("status") or "").lower()
     try:
         status = _STATUS[status_raw]
@@ -297,18 +314,22 @@ def _order_from_ccxt(
         (info.get("status") if isinstance(info, dict) else None) or raw.get("status") or ""
     )
 
-    filled = _optional_decimal(raw.get("filled")) or Decimal(0)
-    amount = _optional_decimal(raw.get("amount"))
+    filled = _optional_decimal(raw.get("filled"), field="order filled", code="bad_order")
+    if filled is None:
+        filled = Decimal(0)
+    amount = _optional_decimal(raw.get("amount"), field="order amount", code="bad_order")
     if amount is None:
         amount = filled
-    if amount is None or amount <= 0:
+    if amount <= 0:
         raise ExchangeError("order has no positive quantity", code="bad_order")
     if not Decimal(0) <= filled <= amount:
         raise ExchangeError("order filled quantity is inconsistent", code="bad_order")
 
-    average = _optional_decimal(raw.get("average")) or _optional_decimal(raw.get("price"))
+    average = _optional_decimal(raw.get("average"), field="order average", code="bad_order")
+    if average is None:
+        average = _optional_decimal(raw.get("price"), field="order price", code="bad_order")
     if average is None and filled > 0:
-        cost = _optional_decimal(raw.get("cost"))
+        cost = _optional_decimal(raw.get("cost"), field="order cost", code="bad_order")
         if cost is not None:
             average = cost / filled
     if filled > 0 and (average is None or average <= 0):
@@ -324,7 +345,7 @@ def _order_from_ccxt(
         if not isinstance(item, dict):
             continue
         if item.get("cost") is not None:
-            fee += _decimal(item["cost"])
+            fee += _parse_decimal(item["cost"], field="order fee", code="bad_order")
         currency = item.get("currency")
         if isinstance(currency, str) and currency.strip():
             fee_currencies.add(currency.strip().upper())
@@ -350,20 +371,23 @@ def _order_from_ccxt(
 
     timestamp = raw.get("timestamp") or raw.get("lastTradeTimestamp") or utc_now_ms()
 
-    return ExchangeOrder(
-        client_order_id=client_order_id,
-        exchange_order_id=exchange_order_id,
-        symbol=str(raw.get("symbol") or ""),
-        side=str(raw.get("side") or ""),
-        status=status,
-        quantity=amount,
-        filled_quantity=filled,
-        average_price=average,
-        fee=fee,
-        updated_at_ms=int(timestamp),
-        raw_status=raw_status,
-        fee_currency=fee_currency,
-    )
+    try:
+        return ExchangeOrder(
+            client_order_id=client_order_id,
+            exchange_order_id=exchange_order_id,
+            symbol=str(raw.get("symbol") or ""),
+            side=str(raw.get("side") or ""),
+            status=status,
+            quantity=amount,
+            filled_quantity=filled,
+            average_price=average,
+            fee=fee,
+            updated_at_ms=int(timestamp),
+            raw_status=raw_status,
+            fee_currency=fee_currency,
+        )
+    except (ArithmeticError, TypeError, ValueError) as exc:
+        raise ExchangeError(f"order payload is invalid: {exc}", code="bad_order") from exc
 
 
 def _map_error(exc: Exception, operation: str) -> ExchangeError:

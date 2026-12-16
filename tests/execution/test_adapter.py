@@ -980,3 +980,72 @@ def test_build_adapter_rejects_an_unknown_exchange(
     with pytest.raises(ExchangeError) as caught:
         build_adapter(ExecutionConfig(exchange="not-an-exchange"), require_private=False)
     assert caught.value.code == "unknown_exchange"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        {"bid": "not-a-number", "ask": 2, "last": 1},
+        {"bid": 1, "ask": "NaN", "last": 1},
+        {"bid": 1, "ask": 2, "last": "Infinity"},
+        {"bid": 1, "ask": 2, "last": 1, "timestamp": "not-a-time"},
+    ],
+)
+def test_malformed_or_non_finite_tickers_fail_closed(raw: dict[str, object]) -> None:
+    client = FakeClient()
+    client.fetch_ticker = lambda symbol: raw  # type: ignore[method-assign]
+    with pytest.raises(ExchangeError) as caught:
+        adapter(client).fetch_ticker("BTC/USDT")
+    assert caught.value.code == "bad_ticker"
+
+
+def test_a_non_mapping_ticker_fails_closed() -> None:
+    client = FakeClient()
+    client.fetch_ticker = lambda symbol: None  # type: ignore[method-assign]
+    with pytest.raises(ExchangeError) as caught:
+        adapter(client).fetch_ticker("BTC/USDT")
+    assert caught.value.code == "bad_ticker"
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"amount": "not-a-number"},
+        {"filled": "NaN"},
+        {"amount": 1.0, "filled": 1.0, "average": "Infinity", "status": "closed"},
+        {"fee": {"cost": "bad", "currency": "USDT"}},
+        {"fee": {"cost": "NaN", "currency": "USDT"}},
+        {"fee": {"cost": -0.1, "currency": "USDT"}},
+        {"timestamp": "not-a-time"},
+    ],
+)
+def test_malformed_or_non_finite_order_numbers_fail_closed(
+    overrides: dict[str, object],
+) -> None:
+    client = FakeClient()
+    client.orders["ex-1"] = raw_order(**overrides)
+    with pytest.raises(ExchangeError) as caught:
+        adapter(client).fetch_order("ex-1", "BTC/USDT")
+    assert caught.value.code == "bad_order"
+
+
+def test_a_non_mapping_order_fails_closed() -> None:
+    client = FakeClient()
+    client.orders["ex-1"] = []  # type: ignore[assignment]
+    with pytest.raises(ExchangeError) as caught:
+        adapter(client).fetch_order("ex-1", "BTC/USDT")
+    assert caught.value.code == "bad_order"
+
+    client.fetch_open_orders = lambda symbol=None: None  # type: ignore[method-assign]
+    with pytest.raises(ExchangeError) as caught:
+        adapter(client).open_orders()
+    assert caught.value.code == "bad_order"
+
+
+@pytest.mark.parametrize("total", ["not-a-number", "NaN", "Infinity", -0.5])
+def test_malformed_or_negative_balances_fail_closed(total: object) -> None:
+    client = FakeClient()
+    client.balance["BTC"]["total"] = total  # type: ignore[assignment]
+    with pytest.raises(ExchangeError) as caught:
+        adapter(client).balances()
+    assert caught.value.code == "bad_balance"
