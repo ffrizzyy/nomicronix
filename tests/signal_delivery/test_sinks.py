@@ -152,3 +152,14 @@ def test_telegram_rejects_blank_credentials() -> None:
         TelegramSink("", "chat")
     with pytest.raises(ConfigError, match="bot token"):
         TelegramSink("token", " ")
+
+
+def test_telegram_rejects_malformed_inputs() -> None:
+    with pytest.raises(ConfigError, match="string"):
+        TelegramSink(None, "chat")  # type: ignore[arg-type]
+    with pytest.raises(ConfigError, match="string"):
+        TelegramSink("token", 42)  # type: ignore[arg-type]
+    with pytest.raises(ConfigError, match="callable"):
+        TelegramSink("token", "chat", transport=1)  # type: ignore[arg-type]
+    with pytest.raises(ConfigError, match="environment"):
+        TelegramSink.from_env(environ={TOKEN_ENV: 1, CHAT_ID_ENV: "chat"})  # type: ignore[dict-item]

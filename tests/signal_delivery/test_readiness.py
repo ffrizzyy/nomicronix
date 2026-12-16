@@ -29,17 +29,28 @@ def trade(
     quantity: str = "1",
 ) -> PaperTrade:
     value = Decimal(pnl)
+    entry_price = Decimal(entry)
+    if value > 0:
+        qty = Decimal(quantity)
+        stop_price = Decimal("95")
+        exit_price = entry_price + value / qty
+        exit_reason = "target"
+    else:
+        stop_price = entry_price * Decimal("0.95")
+        qty = -value / (entry_price - stop_price)
+        exit_price = stop_price
+        exit_reason = "stop"
     return PaperTrade(
         signal_id=f"strategy:BTC/USDT:1h:{index}",
         symbol="BTC/USDT",
-        quantity=Decimal(quantity),
-        entry_price=Decimal(entry),
-        stop_price=Decimal("95"),
-        target_price=Decimal("115"),
+        quantity=qty,
+        entry_price=entry_price,
+        stop_price=stop_price,
+        target_price=exit_price if value > 0 else entry_price * Decimal("1.15"),
         opened_at_ms=opened_at_ms,
         closed_at_ms=closed_at_ms,
-        exit_price=Decimal("115") if value >= 0 else Decimal("95"),
-        exit_reason="target" if value >= 0 else "stop",
+        exit_price=exit_price,
+        exit_reason=exit_reason,
         realized_pnl=value,
     )
 
@@ -139,7 +150,7 @@ def test_negative_expectancy_after_costs_fails() -> None:
         trades = [
             trade(
                 index,
-                pnl="0",
+                pnl="0.1",
                 opened_at_ms=START_MS + index * DAY_MS,
                 closed_at_ms=START_MS + index * DAY_MS + 1,
             )

@@ -98,6 +98,23 @@ def test_instrument_rules_mirror_the_defaults() -> None:
     assert rules.min_notional == Decimal("10")
 
 
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"sinks": ["console"]},
+        {"sinks": ("console", 1)},
+        {"jsonl_path": None},
+        {"jsonl_path": 123},
+        {"quantity_step": "0.001"},
+        {"min_quantity": Decimal("NaN")},
+        {"min_notional": 10},
+    ],
+)
+def test_delivery_defaults_validates_direct_construction(kwargs: dict[str, object]) -> None:
+    with pytest.raises(ConfigError):
+        DeliveryDefaults(**kwargs)  # type: ignore[arg-type]
+
+
 def test_repository_promotion_defaults_load() -> None:
     assert load_promotion_criteria(Path("config/delivery.toml")) == PromotionCriteria()
 

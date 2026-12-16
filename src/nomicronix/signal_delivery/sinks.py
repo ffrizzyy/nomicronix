@@ -95,8 +95,12 @@ class TelegramSink:
         *,
         transport: Callable[[str], None] | None = None,
     ) -> None:
+        if not isinstance(token, str) or not isinstance(chat_id, str):
+            raise ConfigError("telegram requires string bot token and chat id")
         if not token.strip() or not chat_id.strip():
             raise ConfigError("telegram requires a bot token and a chat id")
+        if transport is not None and not callable(transport):
+            raise ConfigError("telegram transport must be callable")
         self._token = token
         self._chat_id = chat_id
         self._transport = _urllib_transport(token, chat_id) if transport is None else transport
@@ -111,7 +115,7 @@ class TelegramSink:
         values = os.environ if environ is None else environ
         token = values.get(TOKEN_ENV, "")
         chat_id = values.get(CHAT_ID_ENV, "")
-        if not token or not chat_id:
+        if not isinstance(token, str) or not isinstance(chat_id, str) or not token or not chat_id:
             raise ConfigError(f"telegram needs {TOKEN_ENV} and {CHAT_ID_ENV} in the environment")
         return cls(token, chat_id, transport=transport)
 

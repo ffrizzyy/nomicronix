@@ -107,6 +107,39 @@ def test_paper_trade_is_either_open_or_closed() -> None:
     assert trade.pnl_at(Decimal("110")) == Decimal("10")
 
 
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"exit_price": Decimal("0")}, "exit_price"),
+        ({"exit_price": Decimal("-1")}, "exit_price"),
+        ({"exit_price": Decimal("110")}, "target"),
+        (
+            {"exit_reason": "stop", "exit_price": Decimal("95"), "realized_pnl": Decimal("-4")},
+            "realized_pnl",
+        ),
+        (
+            {"exit_reason": "stop", "exit_price": Decimal("96"), "realized_pnl": Decimal("-4")},
+            "stop",
+        ),
+        ({"exit_reason": "trailing"}, "exit_reason"),
+    ],
+)
+def test_paper_trade_rejects_inconsistent_closed_state(
+    overrides: dict[str, object], message: str
+) -> None:
+    trade = _trade()
+    values: dict[str, object] = {
+        **_trade_fields(trade),
+        "closed_at_ms": trade.opened_at_ms + 60_000,
+        "exit_price": Decimal("115"),
+        "exit_reason": "target",
+        "realized_pnl": Decimal("15"),
+    }
+    values.update(overrides)
+    with pytest.raises(ValueError, match=message):
+        PaperTrade(**values)  # type: ignore[arg-type]
+
+
 def _fields(notification: Notification) -> dict[str, object]:
     return {field: getattr(notification, field) for field in notification.__dataclass_fields__}
 

@@ -200,14 +200,26 @@ class PaperTrade:
         if self.opened_at_ms <= 0:
             raise ValueError("opened_at_ms must be positive")
         closed_fields = (self.closed_at_ms, self.exit_price, self.exit_reason, self.realized_pnl)
-        if any(value is None for value in closed_fields) and not all(
-            value is None for value in closed_fields
-        ):
+        fully_open = all(value is None for value in closed_fields)
+        fully_closed = all(value is not None for value in closed_fields)
+        if not fully_open and not fully_closed:
             raise ValueError("a paper trade is either fully open or fully closed")
-        if self.exit_reason is not None and self.exit_reason not in {"stop", "target"}:
-            raise ValueError("exit_reason must be stop or target")
-        _finite("exit_price", self.exit_price)
-        _finite("realized_pnl", self.realized_pnl)
+        if self.closed_at_ms is not None:
+            if self.exit_price is None or self.exit_reason is None or self.realized_pnl is None:
+                raise ValueError("a paper trade is either fully open or fully closed")
+            if not isinstance(self.exit_reason, str) or self.exit_reason not in {
+                "stop",
+                "target",
+            }:
+                raise ValueError("exit_reason must be stop or target")
+            _positive("exit_price", self.exit_price)
+            _finite("realized_pnl", self.realized_pnl)
+            if self.exit_reason == "target" and self.exit_price != self.target_price:
+                raise ValueError("target exit must be at the target price")
+            if self.exit_reason == "stop" and self.exit_price > self.stop_price:
+                raise ValueError("stop exit must not be above the stop price")
+            if self.realized_pnl != self.pnl_at(self.exit_price):
+                raise ValueError("realized_pnl does not match the exit price")
         if self.closed_at_ms is not None and self.closed_at_ms <= self.opened_at_ms:
             raise ValueError("closed_at_ms must be after opened_at_ms")
 

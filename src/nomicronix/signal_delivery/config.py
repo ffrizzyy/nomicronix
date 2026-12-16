@@ -46,6 +46,10 @@ class DeliveryDefaults:
     min_notional: Decimal = Decimal("10")
 
     def __post_init__(self) -> None:
+        if not isinstance(self.sinks, tuple) or not all(
+            isinstance(sink, str) for sink in self.sinks
+        ):
+            raise ConfigError("sinks must be a tuple of strings")
         if not self.sinks:
             raise ConfigError("at least one delivery sink is required")
         if len(set(self.sinks)) != len(self.sinks):
@@ -53,13 +57,16 @@ class DeliveryDefaults:
         unknown = set(self.sinks) - KNOWN_SINKS
         if unknown:
             raise ConfigError(f"unknown delivery sinks: {sorted(unknown)}")
-        if not self.jsonl_path.strip():
-            raise ConfigError("jsonl_path must not be empty")
-        InstrumentRules(
-            quantity_step=self.quantity_step,
-            min_quantity=self.min_quantity,
-            min_notional=self.min_notional,
-        )
+        if not isinstance(self.jsonl_path, str) or not self.jsonl_path.strip():
+            raise ConfigError("jsonl_path must be a string and not empty")
+        try:
+            InstrumentRules(
+                quantity_step=self.quantity_step,
+                min_quantity=self.min_quantity,
+                min_notional=self.min_notional,
+            )
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from exc
 
     def instrument_rules(self) -> InstrumentRules:
         return InstrumentRules(
