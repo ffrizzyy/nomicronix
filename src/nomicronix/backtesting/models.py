@@ -179,6 +179,8 @@ class WalkForwardConfig:
             raise ValueError("allow_partial must be a boolean")
         if min(self.train_ms, self.test_ms, self.step_ms) <= 0:
             raise ValueError("train, test and step must be positive")
+        if not isinstance(self.objective, str):
+            raise ValueError("objective must be a string")
         if self.objective not in {"sharpe", "total_return", "calmar"}:
             raise ValueError(f"unsupported objective: {self.objective}")
         if self.min_train_trades < 0:

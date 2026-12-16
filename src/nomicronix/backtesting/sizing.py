@@ -25,4 +25,11 @@ class FixedFractionSizer:
         self.fraction = fraction
 
     def notional(self, equity: Decimal, cash: Decimal) -> Decimal:
+        for name, value in (("equity", equity), ("cash", cash)):
+            if not isinstance(value, Decimal):
+                raise ValueError(f"{name} must be a Decimal")
+            if not value.is_finite():
+                raise ValueError(f"{name} must be finite")
+            if value < 0:
+                raise ValueError(f"{name} must not be negative")
         return min(equity * self.fraction, cash)

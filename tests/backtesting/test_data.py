@@ -68,6 +68,8 @@ def test_walk_forward_config_validates_bounds() -> None:
         WalkForwardConfig(train_ms=1, test_ms=1, step_ms=1, objective="magic")
     with pytest.raises(ValueError):
         WalkForwardConfig(train_ms=1, test_ms=1, step_ms=1, min_train_trades=-1)
+    with pytest.raises(ValueError, match="string"):
+        WalkForwardConfig(train_ms=1, test_ms=1, step_ms=1, objective=["sharpe"])  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(

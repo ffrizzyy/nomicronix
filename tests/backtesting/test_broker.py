@@ -165,6 +165,23 @@ def test_sizer_rejects_non_finite_or_non_decimal_fraction(fraction: object) -> N
         FixedFractionSizer(fraction)  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize(
+    ("equity", "cash", "message"),
+    [
+        (100.0, Decimal("100"), "Decimal"),
+        (Decimal("100"), "100", "Decimal"),
+        (Decimal("NaN"), Decimal("100"), "finite"),
+        (Decimal("100"), Decimal("Infinity"), "finite"),
+        (Decimal("-1"), Decimal("100"), "negative"),
+        (Decimal("100"), Decimal("-1"), "negative"),
+    ],
+)
+def test_sizer_notional_rejects_invalid_inputs(equity: object, cash: object, message: str) -> None:
+    sizer = FixedFractionSizer()
+    with pytest.raises(ValueError, match=message):
+        sizer.notional(equity, cash)  # type: ignore[arg-type]
+
+
 def test_target_miss_leaves_position_open() -> None:
     broker = make_broker()
     broker.try_open(make_candle(JAN_1_2025_MS, open_price="100"), entry())

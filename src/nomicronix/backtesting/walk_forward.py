@@ -59,6 +59,7 @@ def run_walk_forward_on_candles(
 ) -> WalkForwardResult:
     if not candles:
         raise WalkForwardError("no candles supplied")
+    grid = _validated_param_grid(param_grid)
     step_ms = Timeframe(config.timeframe).ms
     warmup_candles = max(config.warmup_candles, wf.warmup_candles)
     windows, bounds_warnings = _window_bounds(
@@ -67,7 +68,7 @@ def run_walk_forward_on_candles(
     if not windows:
         raise WalkForwardError("not enough candles for one train/test window")
 
-    combos = _parameter_combinations(param_grid)
+    combos = _parameter_combinations(grid)
     oos_curve: list[EquityPoint] = []
     oos_trades: list[Trade] = []
     window_results: list[WindowResult] = []
@@ -155,7 +156,7 @@ def run_walk_forward_on_candles(
     return WalkForwardResult(
         config=config,
         walk_forward=wf,
-        param_grid={key: tuple(values) for key, values in param_grid.items()},
+        param_grid=grid,
         windows=tuple(window_results),
         oos_equity_curve=tuple(oos_curve),
         oos_trades=tuple(oos_trades),
@@ -189,6 +190,21 @@ def _window_bounds(
             reason = "PARTIAL_WINDOW_TOO_SHORT" if wf.allow_partial else "PARTIAL_WINDOW_DROPPED"
             warnings.append(f"{reason} at {test_start}")
     return windows, warnings
+
+
+def _validated_param_grid(
+    param_grid: Mapping[str, Sequence[object]],
+) -> dict[str, tuple[object, ...]]:
+    if not isinstance(param_grid, Mapping):
+        raise WalkForwardError("param_grid must be a mapping")
+    grid: dict[str, tuple[object, ...]] = {}
+    for key, values in param_grid.items():
+        if not isinstance(key, str) or not key.strip():
+            raise WalkForwardError("param_grid keys must be non-empty strings")
+        if isinstance(values, (str, bytes)) or not isinstance(values, Sequence):
+            raise WalkForwardError(f"param_grid[{key!r}] must be a sequence of values")
+        grid[key] = tuple(values)
+    return grid
 
 
 def _parameter_combinations(

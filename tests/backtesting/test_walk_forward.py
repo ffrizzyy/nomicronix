@@ -165,6 +165,28 @@ def test_empty_grid_values_are_rejected() -> None:
         run_walk_forward_on_candles(make_candles(60), factory, {"bias": ()}, config(), wf())
 
 
+@pytest.mark.parametrize(
+    ("grid", "message"),
+    [
+        (["bias"], "mapping"),
+        ({" ": (1,)}, "keys"),
+        ({1: (1,)}, "keys"),
+        ({"bias": 1}, "sequence"),
+        ({"bias": "1"}, "sequence"),
+        ({"bias": b"1"}, "sequence"),
+    ],
+)
+def test_malformed_param_grid_is_rejected(grid: object, message: str) -> None:
+    with pytest.raises(WalkForwardError, match=message):
+        run_walk_forward_on_candles(
+            make_candles(60),
+            factory,
+            grid,  # type: ignore[arg-type]
+            config(),
+            wf(),
+        )
+
+
 def test_partial_window_is_opt_in() -> None:
     complete = run_walk_forward_on_candles(
         make_candles(22),
