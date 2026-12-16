@@ -465,3 +465,41 @@ def test_reconciliation_error_without_a_reconciler_is_explicit() -> None:
             submitter.submit(intent.intent_id, PHRASE, live=True)
     finally:
         harness.close()
+
+
+def test_poll_timeout_starts_when_polling_begins(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness, _, intent = approved_harness(order_timeout_ms=100, poll_interval_ms=50)
+    try:
+        opened = make_order(
+            client_order_id=intent.intent_id,
+            status=OrderStatus.OPEN,
+            raw_status="NEW",
+        )
+        closed = make_order(
+            client_order_id=intent.intent_id,
+            status=OrderStatus.CLOSED,
+            filled_quantity="1",
+            average_price="100",
+            raw_status="FILLED",
+        )
+        harness.adapter.queue(intent.intent_id, opened, closed)
+
+        calls = 0
+
+        def clock() -> int:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return NOW_MS
+            return NOW_MS + 1_000
+
+        monkeypatch.setattr(harness.service, "_clock", clock)
+        result = harness.service.submit(intent.intent_id, PHRASE, live=True)
+
+        assert result.timed_out is False
+        assert result.intent.state is IntentState.FILLED
+        assert "fetch_order:ex-1" in harness.adapter.private_calls
+    finally:
+        harness.close()

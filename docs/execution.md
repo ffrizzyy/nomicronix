@@ -304,7 +304,8 @@ usable filter, submission is refused and the intent stays awaiting approval.
    signal id (at most 36 characters, the Binance limit). The quantity reaches
    ccxt as an exact decimal string (never through `float`), so no precision is
    lost between `Decimal` sizing and the order request.
-4. It polls until terminal or `order_timeout_ms`. A timeout leaves the intent
+4. It polls until terminal or `order_timeout_ms`; the timeout clock starts when
+   polling begins, after pre-send checks. A timeout leaves the intent
    `submitted`; `reconcile` then matches it by client id, checking open orders
    first and then querying the exchange by client order id, attaches the
    exchange order id when it can, applies the exchange snapshot to the journal
@@ -317,6 +318,12 @@ usable filter, submission is refused and the intent stays awaiting approval.
    `RiskService.expire_approval`. A crash after expiry but before the terminal
    intent write replays safely: an already-consumed approval is not expired a
    second time.
+
+A standalone `cancel --intent <id>` applies the exchange's cancel snapshot through
+the fill reporter and expires any canceled remainder. If the exchange still
+reports the order open after the cancel request, the snapshot is journaled but
+the command fails with a `still_open` exchange error (exit `3`) and the intent
+stays active, so an accepted-but-asynchronous cancel is never reported as done.
 
 ## Partial fills
 

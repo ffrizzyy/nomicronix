@@ -348,7 +348,7 @@ class Submitter:
         return self._poll(updated, order, now_ms)
 
     def _poll(self, intent: OrderIntent, order: ExchangeOrder, now_ms: int) -> SubmissionResult:
-        deadline = now_ms + self._config.order_timeout_ms
+        deadline = self._clock() + self._config.order_timeout_ms
         max_attempts = max(1, self._config.order_timeout_ms // self._config.poll_interval_ms)
         attempts = 0
         current = intent

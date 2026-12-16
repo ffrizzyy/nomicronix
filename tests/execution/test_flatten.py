@@ -8,6 +8,7 @@ import pytest
 from nomicronix.execution.models import (
     EventType,
     ExchangeError,
+    ExchangeOrder,
     IntentError,
     IntentState,
     OrderStatus,
@@ -1427,5 +1428,43 @@ def test_a_recovery_cancel_snapshot_for_another_order_is_refused(monkeypatch) ->
         assert blocked.errors[0].code == "wrong_order"
         assert blocked.skipped_reasons == ((signal.signal_id, "recovery_failed"),)
         assert len(harness.risk.positions()) == 1
+    finally:
+        harness.close()
+
+
+def test_cancel_fails_when_the_exchange_still_reports_the_order_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness = build(config=live_config(order_timeout_ms=3, poll_interval_ms=1))
+    try:
+        signal = make_candidate()
+        intent = harness.service.shadow(signal, now_ms=NOW_MS)
+        harness.adapter.queue(
+            intent.intent_id,
+            make_order(
+                client_order_id=intent.intent_id,
+                status=OrderStatus.OPEN,
+                raw_status="NEW",
+            ),
+        )
+        harness.service.submit(intent.intent_id, "PLACE ORDER", live=True)
+
+        def still_open(order_id: str, symbol: str) -> ExchangeOrder:
+            return make_order(
+                client_order_id=intent.intent_id,
+                exchange_order_id=order_id,
+                symbol=symbol,
+                status=OrderStatus.OPEN,
+                raw_status="NEW",
+            )
+
+        monkeypatch.setattr(harness.adapter, "cancel_order", still_open)
+        with pytest.raises(ExchangeError, match="still") as caught:
+            harness.service.cancel(intent.intent_id)
+
+        assert caught.value.code == "still_open"
+        stored = harness.store.get_intent(intent.intent_id)
+        assert stored is not None
+        assert stored.state is IntentState.SUBMITTED
     finally:
         harness.close()

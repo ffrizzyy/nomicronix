@@ -12,6 +12,7 @@ from nomicronix.execution.fills import FillReporter, expire_unconsumed_approval
 from nomicronix.execution.flatten import FlattenResult, flatten
 from nomicronix.execution.models import (
     EventType,
+    ExchangeError,
     IntentError,
     IntentState,
     OrderEvent,
@@ -200,7 +201,13 @@ class ExecutionService:
             raise IntentError(f"intent {intent_id} has no exchange order to cancel")
         order = self._adapter.cancel_order(intent.exchange_order_id, intent.symbol)
         reporter = FillReporter(self._risk, self._store)
-        return reporter.apply(intent, order, now_ms=self._clock())
+        updated = reporter.apply(intent, order, now_ms=self._clock())
+        if not updated.terminal:
+            raise ExchangeError(
+                f"order {intent.exchange_order_id} is still {order.status} after cancel",
+                code="still_open",
+            )
+        return updated
 
     def status(self) -> dict[str, object]:
         intents = self._store.list_intents()

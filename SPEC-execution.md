@@ -162,7 +162,8 @@ These are the reason the module exists. Each is enforced, not documented away.
    Market orders are used because a resting limit order can miss the move that
    created the signal; the slippage ceiling, not the order type, is the control.
 5. Poll until the order is terminal (`closed`, `canceled`, `rejected`,
-   `expired`) or the configured timeout elapses. A timeout leaves the intent
+   `expired`) or the configured timeout elapses; the timeout is measured from
+   the start of polling, after pre-send checks. A timeout leaves the intent
    `submitted`; `reconcile` attaches the exchange order id by open-order or
    client-order-id lookup when the order is visible, applies the validated
    snapshot (partial fills and terminal fill/cancel) through the fill reporter,
@@ -176,7 +177,9 @@ These are the reason the module exists. Each is enforced, not documented away.
 
 - `cancel --intent <id>` cancels an open order and journals the result. It refuses
   an unknown intent, a terminal intent or a `submitted` intent with no exchange
-  order, and it expires any remaining approval.
+  order, and it expires any remaining approval. If the cancel response still
+  reports the order open, the snapshot is journaled and the command fails with
+  `still_open` (exit `3`) instead of reporting the order canceled.
 - `flatten --confirm "FLATTEN NOW"` cancels every open order and market-sells
   every open position at the exchange's best bid after re-reading the risk
   status. Each sell is capped at the actual exchange balance, capped at the
