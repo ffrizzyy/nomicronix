@@ -142,13 +142,13 @@ class DeliveryService:
                 return DeliveryOutcome(record=existing, action=DeliveryAction.SKIPPED)
             pending = self._store.get_pending_open(signal.signal_id)
             if pending is not None:
-                recovered_at = max(self._clock(), pending.opened_at_ms)
-                last_mark_ms = self._risk.status(now_ms=recovered_at).last_mark_ms
-                if recovered_at < last_mark_ms:
+                now = self._clock()
+                last_mark_ms = self._risk.status(now_ms=now).last_mark_ms
+                if now < last_mark_ms:
                     raise StoreError(
                         f"pending open {signal.signal_id} cannot recover before the last risk mark"
                     )
-                self._recover_pending_open(pending, now=recovered_at)
+                self._recover_pending_open(pending, now=now)
             return self._send(existing, DeliveryAction.RETRIED)
 
         clock_ms = self._clock()

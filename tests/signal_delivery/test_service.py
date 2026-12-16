@@ -982,3 +982,35 @@ def test_tick_fails_closed_on_a_corrupt_pending_open(harness: Harness) -> None:
     assert len(harness.delivery_store.list_pending_opens()) == 1
     assert harness.risk.positions() == ()
     assert harness.sinks[0].sent == []
+
+
+def test_replay_fails_closed_on_a_future_pending_open(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nomicronix.signal_delivery.models import StoreError
+
+    signal = make_candidate()
+
+    def crash(signal_id: str) -> None:
+        raise RuntimeError("simulated crash before clearing the marker")
+
+    monkeypatch.setattr(harness.delivery_store, "delete_pending_open", crash)
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        harness.service.deliver(signal)
+    monkeypatch.undo()
+
+    future = harness.clock.now + 60_000
+    harness.delivery_store._conn.execute(
+        "UPDATE pending_opens SET opened_at_ms = ? WHERE signal_id = ?",
+        (future, signal.signal_id),
+    )
+    harness.delivery_store._conn.commit()
+
+    with pytest.raises(StoreError, match="future"):
+        harness.service.deliver(signal)
+
+    assert len(harness.delivery_store.list_pending_opens()) == 1
+    record = harness.delivery_store.get_delivery(signal.signal_id)
+    assert record is not None
+    assert record.status is DeliveryStatus.PENDING
+    assert harness.sinks[0].sent == []
