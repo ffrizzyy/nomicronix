@@ -107,11 +107,21 @@ class FillReporter:
                 f"exchange order side {order.side!r} does not match intent side {intent.side!r}",
                 code="wrong_order",
             )
-        if order.quantity > intent.quantity:
+        if order.quantity != intent.quantity:
+            if order.quantity > intent.quantity:
+                raise ExchangeError(
+                    "exchange order quantity exceeds the approved quantity",
+                    code="overfilled",
+                )
             raise ExchangeError(
-                "exchange order quantity exceeds the approved quantity",
-                code="overfilled",
+                "exchange order quantity is below the approved quantity",
+                code="wrong_order",
             )
+        if (
+            intent.exchange_order_id is not None
+            and order.exchange_order_id != intent.exchange_order_id
+        ):
+            raise ExchangeError("exchange order id does not match the intent", code="wrong_order")
 
         previous_order = self._store.get_order(intent.intent_id)
         filled = order.filled_quantity

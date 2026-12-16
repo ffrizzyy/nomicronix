@@ -452,6 +452,28 @@ def test_an_overfill_is_refused_before_risk_sees_it() -> None:
         harness.close()
 
 
+def test_a_short_quantity_order_is_refused_before_risk_sees_it() -> None:
+    harness, _, intent = awaiting()
+    try:
+        harness.adapter.queue(
+            intent.intent_id,
+            make_order(
+                client_order_id=intent.intent_id,
+                quantity="0.5",
+                status=OrderStatus.CLOSED,
+                filled_quantity="0.5",
+                average_price="100",
+                raw_status="FILLED",
+            ),
+        )
+        with pytest.raises(ExchangeError) as caught:
+            harness.service.submit(intent.intent_id, "PLACE ORDER", live=True)
+        assert caught.value.code == "wrong_order"
+        assert harness.risk.positions() == ()
+    finally:
+        harness.close()
+
+
 def test_a_reporter_refuses_an_order_for_another_intent() -> None:
     from nomicronix.execution.fills import FillReporter
 
@@ -471,6 +493,16 @@ def test_a_reporter_refuses_an_order_for_another_intent() -> None:
                 make_order(client_order_id=intent.intent_id, symbol="ETH/USDT"),
                 now_ms=NOW_MS,
             )
+        with pytest.raises(ExchangeError) as wrong_exchange_id:
+            reporter.apply(
+                make_intent(state=IntentState.SUBMITTED, exchange_order_id="ex-1"),
+                make_order(
+                    client_order_id=intent.intent_id,
+                    exchange_order_id="ex-other",
+                ),
+                now_ms=NOW_MS,
+            )
+        assert wrong_exchange_id.value.code == "wrong_order"
     finally:
         harness.close()
 
