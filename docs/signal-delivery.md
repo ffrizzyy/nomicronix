@@ -98,8 +98,12 @@ For each signal in file order:
    the risk account at the signal's candle close with its entry price and build
    a `TradeProposal`. A future-dated signal (created after the local clock) is
    checked at the current clock instead, so risk rejects it as `stale_signal`
-   rather than accepting state from the future.
-3. Call `RiskService.check` with `now_ms = signal.created_at_ms`.
+   rather than accepting state from the future. Risk marks are monotonic: if the
+   risk account was already marked later than the signal's candle (but not
+   later than the local clock), delivery evaluates at that later mark and lets
+   risk reject a signal that is now stale. A risk mark from the future is never
+   moved backwards; risk rejects the signal as `stale_state`.
+3. Call `RiskService.check` with the resolved evaluation time.
 4. If rejected: store a `rejected` outbox row and never send a trade alert.
 5. If approved: call `RiskService.record_fill` with one full OPEN fill at the
    entry price, fee zero and the deterministic key
@@ -205,8 +209,10 @@ The 28-day clock advances on wall time, so the paper loop needs a schedule.
 [`../scripts/paper_cycle.py`](../scripts/paper_cycle.py) runs one complete cycle
 with the documented CLIs: backfill, mark open trades at the latest closed candle,
 scan and deliver each symbol, retry pending/failed outbox rows with bounded
-exponential backoff, then print readiness. Marking comes before delivery, so a
-trade opened this cycle is not stopped on the same candle that created it.
+exponential backoff, then print readiness. The tick step passes the last closed
+candle's time as `--at`, so marking and delivery use the same event time and the
+risk mark never moves backwards. Marking comes before delivery, so a trade
+opened this cycle is not stopped on the same candle that created it.
 
 A live cycle holds an advisory single-instance lock (`--lock-file`, default
 `data/paper-cycle.lock`) for its whole run. If another cycle already holds it,
@@ -242,16 +248,18 @@ uv run python scripts/paper_cycle.py --lock-file data/paper-cycle-alt.lock
 # Same, where api.binance.com is blocked but the spot mirror is reachable
 uv run python scripts/paper_cycle.py --api-url https://data-api.binance.vision/api/v3
 
-# Replay a historical window into the paper ledger (research only). The store
-# needs warm-up candles before this date; backfill them first if it does not.
+# Research window starting on an earlier date (older signals are rejected
+# as stale against the latest mark; this is not a paper-ledger replay).
 uv run python scripts/paper_cycle.py --since 2026-07-30
 ```
 
-**A replay is not live evidence.** `deliver` evaluates a signal at its own candle
-close, so a wide `--since` writes weeks or months of paper trades in a single run.
-That is useful for research, but it does not show that the system ran for 28 days.
-Only live cycles, each scanning the just-closed candle, count toward the
-promotion gate; do not hand a replayed ledger to `readiness`.
+**A wide `--since` is not a replay.** The cycle marks open trades at the latest
+closed candle before delivering. Any signal created earlier than the risk
+engine's signal-age limit is therefore rejected as `stale_signal` and recorded
+in the outbox without opening a trade; only a signal from the candle that just
+closed can be delivered. Do not use `--since` to seed the promotion ledger. Only
+live cycles, each scanning the just-closed candle, count toward the promotion
+gate.
 
 Cron on a UTC host:
 

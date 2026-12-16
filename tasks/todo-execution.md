@@ -17,10 +17,10 @@ v1.1 partial-fill change approved, and confirm the exchange key is trade-only.
 
 **How the record must be built.** `scripts/paper_cycle.py` now scans only the
 candle that just closed; a scheduled hourly run adds at most one candle of
-evidence per hour. Do not run it with `--since` to fill the ledger: `deliver`
-evaluates a signal at its own candle close, so a wide window writes months of
-paper trades in one run and does not demonstrate that the system ran for 28
-days. A replayed ledger is research, not promotion evidence.
+evidence per hour. Do not run it with `--since` to fill the ledger: `tick` marks
+at the latest closed candle, so historical signals are rejected as `stale_signal`
+rather than replayed into trades. A replayed ledger is research, not promotion
+evidence.
 
 **The basket was fixed on 2026-11-27, before the first trade:** BTC/USDT,
 ETH/USDT, SOL/USDT, BNB/USDT, XRP/USDT and ADA/USDT on `1h`. Measured against

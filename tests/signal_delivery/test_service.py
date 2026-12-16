@@ -103,6 +103,43 @@ def test_a_signal_checked_late_is_stale(harness: Harness) -> None:
     assert "stale_signal" in outcome.record.payload_json
 
 
+def test_deliver_uses_a_later_risk_mark_when_it_is_within_the_clock(harness: Harness) -> None:
+    signal = make_candidate()
+    marked_at = signal.created_at_ms + 60_000
+    harness.service.tick({"BTC/USDT": Decimal("105")}, now_ms=marked_at)
+
+    outcome = harness.service.deliver(signal)
+
+    assert outcome.action is DeliveryAction.DELIVERED
+    assert harness.risk.status(now_ms=marked_at).last_mark_ms == marked_at
+
+
+def test_deliver_rejects_a_signal_that_is_stale_at_a_later_risk_mark(harness: Harness) -> None:
+    signal = make_candidate()
+    marked_at = signal.created_at_ms + 600_000
+    harness.service.tick({"BTC/USDT": Decimal("105")}, now_ms=marked_at)
+
+    outcome = harness.service.deliver(signal)
+
+    assert outcome.action is DeliveryAction.REJECTED
+    assert "stale_signal" in outcome.record.payload_json
+    assert harness.risk.status(now_ms=marked_at).last_mark_ms == marked_at
+    assert harness.delivery_store.get_trade(signal.signal_id) is None
+
+
+def test_deliver_fails_closed_when_the_risk_mark_is_in_the_future(harness: Harness) -> None:
+    signal = make_candidate()
+    future_mark = harness.clock.now + 600_000
+    harness.risk.mark({"BTC/USDT": Decimal("105")}, now_ms=future_mark)
+
+    outcome = harness.service.deliver(signal)
+
+    assert outcome.action is DeliveryAction.REJECTED
+    assert "stale_state" in outcome.record.payload_json
+    assert harness.risk.status(now_ms=future_mark).last_mark_ms == future_mark
+    assert harness.delivery_store.get_trade(signal.signal_id) is None
+
+
 def test_tick_closes_a_gap_through_the_stop_at_the_worse_price(harness: Harness) -> None:
     signal = make_candidate()
     harness.service.deliver(signal)

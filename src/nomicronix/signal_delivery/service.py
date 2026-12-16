@@ -140,13 +140,18 @@ class DeliveryService:
                 return DeliveryOutcome(record=existing, action=DeliveryAction.SKIPPED)
             return self._send(existing, DeliveryAction.RETRIED)
 
+        clock_ms = self._clock()
         if now_ms is None:
-            now = min(signal.created_at_ms, self._clock())
+            now = min(signal.created_at_ms, clock_ms)
         else:
             now = now_ms
         approval = self._risk.approval(signal.signal_id)
         if approval is None:
-            self._risk.mark({signal.symbol: signal.entry_price}, now_ms=now)
+            last_mark_ms = self._risk.status(now_ms=now).last_mark_ms
+            if now < last_mark_ms <= clock_ms:
+                now = last_mark_ms
+            if now >= last_mark_ms:
+                self._risk.mark({signal.symbol: signal.entry_price}, now_ms=now)
             proposal = TradeProposal(
                 signal_id=signal.signal_id,
                 strategy_id=signal.strategy_id,

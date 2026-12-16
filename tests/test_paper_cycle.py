@@ -93,6 +93,14 @@ def test_scan_and_deliver_carry_the_shared_databases() -> None:
     assert "data/risk.sqlite" in deliver.args
 
 
+def test_tick_runs_at_the_scanned_candle_close() -> None:
+    steps = paper_cycle.build_steps(plan())
+    tick = next(step for step in steps if step.name == "tick")
+
+    index = tick.args.index("--at")
+    assert tick.args[index + 1] == "1735689600000"
+
+
 def test_tick_and_deliver_carry_the_risk_config() -> None:
     steps = paper_cycle.build_steps(plan(risk_config="config/risk.toml"))
     tick = next(step for step in steps if step.name == "tick")
@@ -373,11 +381,13 @@ def test_backfill_and_scan_keep_separate_windows() -> None:
     assert "1795752000000" in scan.args
 
 
-def test_an_explicit_since_is_announced_as_a_replay(capsys) -> None:
+def test_an_explicit_since_warns_that_it_is_not_a_replay(capsys) -> None:
     code = paper_cycle.main(["--dry-run", "--symbols", "BTC/USDT", "--since", "2026-01-01"])
 
     assert code == 0
-    assert "replay" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "not a replay" in out
+    assert "stale" in out
 
 
 def test_an_epoch_since_is_rejected(capsys) -> None:

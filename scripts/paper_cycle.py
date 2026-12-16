@@ -16,11 +16,11 @@ targeted on the same candle that created it. A `deliver` step that exits `2`
 because a sink failed is deferred to the retry step; if retry still leaves a row
 failed, the cycle stops with exit `2` instead of running readiness.
 
-The scan window is one candle by design. `deliver` records a signal at its own
-candle close, so scanning a long window on a cold ledger would write months of
-paper trades in one run. That is a replay, not a live track record, and it must
-not be counted as evidence for the promotion gate. Pass `--since` deliberately
-when you want such a replay.
+The scan window is one candle by design. `--since` widens the scan window for
+research, but `tick` marks at the latest closed candle, so signals created
+before the risk engine's signal-age limit are rejected as stale and never open
+a trade. That is not a paper-ledger replay and must not be used to seed the
+promotion gate.
 
 Scheduling is the owner's job. One run does one cycle; a scheduler (cron, Task
 Scheduler, a timer unit) decides how often. A readiness failure is reported but
@@ -217,6 +217,8 @@ def build_steps(plan: CyclePlan) -> list[Step]:
                     plan.risk_db,
                     "--cash",
                     plan.cash,
+                    "--at",
+                    str(plan.until_ms),
                     *(("--risk-config", plan.risk_config) if plan.risk_config else ()),
                     *(
                         argument
@@ -445,8 +447,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "--since",
         default=None,
         help=(
-            "UTC date to replay instead of the last closed candle; "
-            "replayed trades are recorded at their candle times"
+            "UTC date to start the scan window earlier (research); signals older "
+            "than the risk signal-age limit are rejected as stale"
         ),
     )
     parser.add_argument(
@@ -535,8 +537,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         backfill_since = args.since or (now.date() - timedelta(days=args.lookback_days)).isoformat()
         if args.since:
             print(
-                "note: --since is a replay; trades are recorded at their candle times, "
-                "not as a live track record"
+                "note: --since widens the scan window; historical signals older "
+                "than the signal-age limit are rejected as stale, so this is not a replay"
             )
         symbols = tuple(item.strip() for item in args.symbols.split(",") if item.strip())
         if not symbols:
