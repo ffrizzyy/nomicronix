@@ -65,7 +65,12 @@ class CcxtAdapter:
             raise NetworkError(str(exc)) from exc
         except ccxt.BaseError as exc:  # e.g. unknown symbol: retrying will not help
             raise AdapterError(str(exc)) from exc
-        candles = [_row_to_candle(symbol, timeframe, row) for row in rows]
+        try:
+            candles = [_row_to_candle(symbol, timeframe, row) for row in rows]
+        except AdapterError:
+            raise
+        except (ArithmeticError, TypeError, ValueError) as exc:
+            raise AdapterError(f"malformed candle payload for {symbol} {timeframe}") from exc
         return sorted(candles, key=lambda c: c.open_time_ms)
 
 
@@ -86,19 +91,58 @@ def _make_ccxt_client(exchange_id: str, public_data_url: str | None) -> Any:
 
 
 def _row_to_candle(symbol: str, timeframe: str, row: list[Any]) -> Candle:
-    open_time, open_, high, low, close, volume = row[:6]
+    if not isinstance(row, (list, tuple)) or len(row) < 6:
+        raise AdapterError(f"malformed candle row for {symbol} {timeframe}")
+    open_time, open_raw, high_raw, low_raw, close_raw, volume_raw = row[:6]
+    if isinstance(open_time, bool):
+        raise AdapterError(f"malformed candle open time for {symbol} {timeframe}")
+    try:
+        open_time_ms = int(open_time)
+    except (ArithmeticError, TypeError, ValueError) as exc:
+        raise AdapterError(f"malformed candle open time for {symbol} {timeframe}") from exc
+    if open_time_ms <= 0:
+        raise AdapterError(f"invalid candle open time for {symbol} {timeframe}")
+
+    open_ = _to_decimal(open_raw, symbol, timeframe, "open")
+    high = _to_decimal(high_raw, symbol, timeframe, "high")
+    low = _to_decimal(low_raw, symbol, timeframe, "low")
+    close = _to_decimal(close_raw, symbol, timeframe, "close")
+    volume = _to_decimal(volume_raw, symbol, timeframe, "volume", allow_zero=True)
+    if high < low or not (low <= open_ <= high) or not (low <= close <= high):
+        raise AdapterError(f"inconsistent candle OHLC for {symbol} {timeframe}")
+
     return Candle(
         symbol=symbol,
         timeframe=timeframe,
-        open_time_ms=int(open_time),
-        open=_to_decimal(open_),
-        high=_to_decimal(high),
-        low=_to_decimal(low),
-        close=_to_decimal(close),
-        volume=_to_decimal(volume),
+        open_time_ms=open_time_ms,
+        open=open_,
+        high=high,
+        low=low,
+        close=close,
+        volume=volume,
     )
 
 
-def _to_decimal(value: Any) -> Decimal:
+def _to_decimal(
+    value: Any,
+    symbol: str,
+    timeframe: str,
+    field: str,
+    *,
+    allow_zero: bool = False,
+) -> Decimal:
     # str() first: Decimal(0.1) would carry binary float noise, Decimal("0.1") is exact.
-    return Decimal(str(value))
+    try:
+        parsed = Decimal(str(value))
+    except (ArithmeticError, TypeError, ValueError) as exc:
+        raise AdapterError(
+            f"candle {field} for {symbol} {timeframe} is not a valid decimal"
+        ) from exc
+    if not parsed.is_finite():
+        raise AdapterError(f"candle {field} for {symbol} {timeframe} must be finite")
+    if allow_zero:
+        if parsed < 0:
+            raise AdapterError(f"candle {field} for {symbol} {timeframe} must not be negative")
+    elif parsed <= 0:
+        raise AdapterError(f"candle {field} for {symbol} {timeframe} must be positive")
+    return parsed

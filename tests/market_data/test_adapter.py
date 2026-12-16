@@ -217,3 +217,38 @@ def test_ccxt_adapter_maps_other_exchange_errors_to_a_non_retryable_adapter_erro
         adapter.fetch_candles("FOO/USDT", "1h", JAN_1_2025_MS, 10)
 
     assert not isinstance(info.value, RateLimitError | NetworkError)
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        [JAN_1_2025_MS, 1, 2, 0.5],
+        ["not-a-time", 1, 2, 0.5, 1, 1],
+        [0, 1, 2, 0.5, 1, 1],
+        [JAN_1_2025_MS, "bad", 2, 0.5, 1, 1],
+        [JAN_1_2025_MS, "NaN", 2, 0.5, 1, 1],
+        [JAN_1_2025_MS, 1, 2, 0.5, "Infinity", 1],
+        [JAN_1_2025_MS, 0, 2, 0, 1, 1],
+        [JAN_1_2025_MS, 1, 2, 0.5, 1, -1],
+        [JAN_1_2025_MS, 1, 2, 0.5, 1, "NaN"],
+        [JAN_1_2025_MS, 2, 1, 0.5, 1, 1],
+        [JAN_1_2025_MS, 1, 2, 0.5, 3, 1],
+    ],
+)
+def test_ccxt_adapter_rejects_malformed_candle_rows(row: list[object]) -> None:
+    client = StubCcxtClient(rows=[row])  # type: ignore[list-item]
+    adapter = CcxtAdapter("binance", client=client)
+
+    with pytest.raises(AdapterError) as caught:
+        adapter.fetch_candles("BTC/USDT", "1h", JAN_1_2025_MS, 1)
+
+    assert not isinstance(caught.value, RateLimitError | NetworkError)
+
+
+def test_ccxt_adapter_rejects_a_non_list_candle_payload() -> None:
+    client = StubCcxtClient()
+    client.rows = None  # type: ignore[assignment]
+    adapter = CcxtAdapter("binance", client=client)
+
+    with pytest.raises(AdapterError):
+        adapter.fetch_candles("BTC/USDT", "1h", JAN_1_2025_MS, 1)
